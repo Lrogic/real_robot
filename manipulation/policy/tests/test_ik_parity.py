@@ -27,30 +27,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from manipulation.policy.actions import ee_delta_target, matrix_to_rotvec  # noqa: E402
 from manipulation.policy.ik import ARM_JOINTS, DifferentialIK  # noqa: E402
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 SAMPLES = 300
 
 
 @pytest.fixture(scope="module")
-def cfg() -> JengaPolicyConfig:
-    return JengaPolicyConfig.load()
+def arm() -> ArmConfig:
+    return ArmConfig.load()
 
 
 @pytest.fixture(scope="module")
-def ik(cfg) -> DifferentialIK:
-    k = cfg.sim_ik
-    return DifferentialIK(k.model, k.site, k.params, cfg.ready_joint_pos)
+def cfg(arm) -> GraspConfig:
+    return GraspConfig.load(arm)
 
 
-def test_config_matches_embodiment(cfg, ik):
+@pytest.fixture(scope="module")
+def ik(arm) -> DifferentialIK:
+    k = arm.sim_ik
+    return DifferentialIK(k.model, k.site, k.params, arm.ready_joint_pos)
+
+
+def test_config_matches_embodiment(arm, cfg, ik):
     from tabletop_sim.embodiments import get_embodiment
 
     emb = get_embodiment(cfg.embodiment)
-    p = cfg.sim_ik.params
+    p = arm.sim_ik.params
     assert emb.arm_joint_names == ARM_JOINTS
-    assert cfg.sim_ik.site == emb.tcp_site
+    assert arm.sim_ik.site == emb.tcp_site
     for name in ("damping", "max_dq", "position_weight", "orientation_weight", "joint_limit_weight",
                  "posture_weight"):
         assert getattr(p, name) == getattr(emb.ik, name), name
@@ -58,7 +64,7 @@ def test_config_matches_embodiment(cfg, ik):
     assert cfg.sim_dt == 0.002 and cfg.control_hz == 20.0
 
     # The configured model has the training model's kinematics and ranges.
-    training = DifferentialIK(emb.xml_path, emb.tcp_site, p, cfg.ready_joint_pos)
+    training = DifferentialIK(emb.xml_path, emb.tcp_site, p, arm.ready_joint_pos)
     assert np.allclose(ik.soft_lower, training.soft_lower) and np.allclose(ik.soft_upper, training.soft_upper)
     assert np.allclose(ik.ctrl_lower, training.ctrl_lower) and np.allclose(ik.ctrl_upper, training.ctrl_upper)
     rng = np.random.default_rng(0)
@@ -67,8 +73,8 @@ def test_config_matches_embodiment(cfg, ik):
         assert np.allclose(ik.fk(q), training.fk(q), atol=1e-12)
 
 
-def test_subgoal_interpolates_from_start_to_goal(cfg, ik):
-    q = cfg.ready_joint_pos
+def test_subgoal_interpolates_from_start_to_goal(arm, cfg, ik):
+    q = arm.ready_joint_pos
     T_start = ik.fk(q)
     T_goal = ee_delta_target(T_start, [1.0, -0.5, 0.25, 0.3, -1.0, 0.6, 1.0], pos_scale=cfg.ee_pos_scale,
                              rot_scale=cfg.ee_rot_scale, gripper_open=0.04, gripper_closed=0.0).T_base_target
@@ -95,7 +101,7 @@ def test_subgoal_interpolates_from_start_to_goal(cfg, ik):
         ik.set_goal(np.eye(4))
 
 
-def test_interpolated_substeps_match_mjlab_action(cfg, ik, tmp_path):
+def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik, tmp_path):
     from mjlab.envs import ManagerBasedRlEnv
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
 
@@ -114,7 +120,7 @@ def test_interpolated_substeps_match_mjlab_action(cfg, ik, tmp_path):
         q_t = torch.zeros(1, len(ids), device=DEVICE)
         worst = 0.0
         for _ in range(40):
-            q = np.clip(cfg.ready_joint_pos + rng.normal(scale=0.3, size=6), ik.ctrl_lower, ik.ctrl_upper)
+            q = np.clip(arm.ready_joint_pos + rng.normal(scale=0.3, size=6), ik.ctrl_lower, ik.ctrl_upper)
             action = rng.uniform(-1.5, 1.5, 6)
             q_t[0] = torch.as_tensor(q, dtype=torch.float32)
             robot.write_joint_state_to_sim(q_t, torch.zeros_like(q_t), joint_ids=ids)
@@ -137,7 +143,7 @@ def test_interpolated_substeps_match_mjlab_action(cfg, ik, tmp_path):
         ik.set_goal(np.eye(4))
 
 
-def test_matches_mjlab_action(cfg, ik, tmp_path):
+def test_matches_mjlab_action(arm, cfg, ik, tmp_path):
     from mjlab.envs import ManagerBasedRlEnv
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
 
@@ -168,7 +174,7 @@ def test_matches_mjlab_action(cfg, ik, tmp_path):
         for i in range(SAMPLES):
             # Half near the ready pose, half anywhere a little beyond the soft limits.
             if i % 2:
-                q = cfg.ready_joint_pos + rng.normal(scale=0.3, size=6)
+                q = arm.ready_joint_pos + rng.normal(scale=0.3, size=6)
             else:
                 lo, hi = ik.soft_lower, ik.soft_upper
                 q = rng.uniform(lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))

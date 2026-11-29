@@ -46,14 +46,14 @@ def test_timing_per_mode():
 
 
 def _config_copy(tmp_path, edit):
-    """jenga/config.yaml with its relative paths made absolute and edit(raw) applied."""
+    """policy/config.yaml with its relative paths made absolute and edit(raw) applied."""
     import yaml
 
-    from manipulation.policy.jenga.config import DEFAULT_CONFIG
+    from manipulation.policy.config import DEFAULT_CONFIG
 
     raw = yaml.safe_load(DEFAULT_CONFIG.read_text())
-    for section, key in (("sim", "scene"), ("sim", "task"), ("policy", "checkpoint"), ("sim_ik", "model")):
-        raw[section][key] = str((DEFAULT_CONFIG.parent / raw[section][key]).resolve())
+    raw["sim_ik"]["model"] = str((DEFAULT_CONFIG.parent / raw["sim_ik"]["model"]).resolve())
+    raw["options"] = {k: str((DEFAULT_CONFIG.parent / v).resolve()) for k, v in raw["options"].items()}
     edit(raw)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(raw))
@@ -61,7 +61,7 @@ def _config_copy(tmp_path, edit):
 
 
 def test_interpolate_goal_config(tmp_path):
-    from manipulation.policy.jenga.config import JengaPolicyConfig
+    from manipulation.policy.config import ArmConfig
 
     def edit(interpolate, solver="sim"):
         def apply(raw):
@@ -72,14 +72,14 @@ def test_interpolate_goal_config(tmp_path):
                 raw["sim_ik"]["interpolate_goal"] = interpolate
         return apply
 
-    assert JengaPolicyConfig.load(_config_copy(tmp_path, edit(None))).sim_ik.interpolate_goal is False
-    cfg = JengaPolicyConfig.load(_config_copy(tmp_path, edit(True)))
+    assert ArmConfig.load(_config_copy(tmp_path, edit(None))).sim_ik.interpolate_goal is False
+    cfg = ArmConfig.load(_config_copy(tmp_path, edit(True)))
     assert cfg.sim_ik.interpolate_goal is True and cfg.describe()["sim_ik"]["interpolate_goal"] is True
     with pytest.raises(ValueError, match="must be true or false"):
-        JengaPolicyConfig.load(_config_copy(tmp_path, edit(1)))
+        ArmConfig.load(_config_copy(tmp_path, edit(1)))
     with pytest.raises(ValueError, match="needs control.ik_solver: sim"):
-        JengaPolicyConfig.load(_config_copy(tmp_path, edit(True, "driver")))
-    assert JengaPolicyConfig.load(_config_copy(tmp_path, edit(False, "driver"))).control.ik_solver == "driver"
+        ArmConfig.load(_config_copy(tmp_path, edit(True, "driver")))
+    assert ArmConfig.load(_config_copy(tmp_path, edit(False, "driver"))).control.ik_solver == "driver"
 
 
 def test_episode_key_cycle():
@@ -157,3 +157,34 @@ def test_kill_is_final():
     assert c.press_episode() == ctl.DO_NOTHING
     assert c.press_go(True, Trust.VERIFIED) is not None
     assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+
+
+def test_option_done_waits_in_safe_mode_until_the_ready_key():
+    c = _running()
+    c.option_done("grasp", "transport", wait=True)
+    assert c.state == ctl.AWAIT_NEXT and "starts transport" in c.drain_events()[-1]["reason"]
+    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert c.press_go(True, Trust.VERIFIED) is None and c.state == ctl.RUNNING
+
+
+def test_option_done_keeps_running_without_safe_mode():
+    c = _running()
+    c.option_done("grasp", "transport", wait=False)
+    assert c.state == ctl.RUNNING
+
+
+def test_finish_holds_and_the_episode_key_starts_over():
+    c = _running()
+    c.finish("release success")
+    assert c.state == ctl.HOLDING
+    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert c.press_episode() == ctl.DO_READY
+    shadow = _running("shadow")
+    shadow.finish("grasp failure")
+    assert shadow.state == ctl.GRAVITY
+
+
+def test_episode_key_stops_while_awaiting_the_next_option():
+    c = _running()
+    c.option_done("grasp", "transport", wait=True)
+    assert c.press_episode() == ctl.DO_STOP and c.state == ctl.HOLDING

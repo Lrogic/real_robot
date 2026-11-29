@@ -21,7 +21,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from manipulation.policy import observations as obs  # noqa: E402
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 DEVICE = "cuda:0"
@@ -34,11 +35,16 @@ def _T(pos, quat_wxyz) -> np.ndarray:
 
 
 @pytest.fixture(scope="module")
-def cfg() -> JengaPolicyConfig:
-    return JengaPolicyConfig.load()
+def arm() -> ArmConfig:
+    return ArmConfig.load()
 
 
-def test_config_matches_embodiment(cfg):
+@pytest.fixture(scope="module")
+def cfg(arm) -> GraspConfig:
+    return GraspConfig.load(arm)
+
+
+def test_config_matches_embodiment(arm, cfg):
     from tabletop_sim.embodiments import get_embodiment
 
     emb = get_embodiment(cfg.embodiment)
@@ -46,8 +52,8 @@ def test_config_matches_embodiment(cfg):
     assert cfg.gripper_closed == emb.gripper_closed
     assert emb.arm_joint_names == tuple(f"joint_{i}" for i in range(6))
     assert emb.gripper_joint_names == ("left_carriage_joint", "right_carriage_joint")
-    assert cfg.ready_joint_pos.tolist() == [emb.ready_joint_pos[n] for n in emb.arm_joint_names]
-    assert all(cfg.ready_gripper == emb.ready_joint_pos[n] for n in emb.gripper_joint_names)
+    assert arm.ready_joint_pos.tolist() == [emb.ready_joint_pos[n] for n in emb.arm_joint_names]
+    assert all(arm.ready_gripper == emb.ready_joint_pos[n] for n in emb.gripper_joint_names)
 
 
 def test_actor_observation_parity(cfg, tmp_path):
@@ -65,7 +71,7 @@ def test_actor_observation_parity(cfg, tmp_path):
     env_cfg.seed = 0
     env = ManagerBasedRlEnv(env_cfg, device=DEVICE)
     try:
-        assert list(env.observation_manager.active_terms["actor"]) == [n for n, _ in obs.ACTOR_TERMS]
+        assert list(env.observation_manager.active_terms["actor"]) == [n for n, _ in obs.GRASP_TERMS]
         arm_cfg = env.reward_manager.get_term_cfg("arm_speed").params["asset_cfg"]
         gripper_cfg = env.reward_manager.get_term_cfg("gripper_speed").params["asset_cfg"]
         tcp_cfg = env.reward_manager.get_term_cfg("reach").params["tcp_cfg"]
@@ -74,9 +80,9 @@ def test_actor_observation_parity(cfg, tmp_path):
         gen = torch.Generator(device=DEVICE).manual_seed(0)
         actor, _ = env.reset()
         actor = actor["actor"]
-        worst = np.zeros(obs.ACTOR_DIM)
+        worst = np.zeros(obs.GRASP_DIM)
         for step in range(STEPS + 1):
-            assert actor.shape == (NUM_ENVS, obs.ACTOR_DIM)
+            assert actor.shape == (NUM_ENVS, obs.GRASP_DIM)
             q = robot.data.joint_pos.cpu().numpy()
             qd = robot.data.joint_vel.cpu().numpy()
             root = robot.data.root_link_pose_w.cpu().numpy()
@@ -101,7 +107,7 @@ def test_actor_observation_parity(cfg, tmp_path):
                 actor = env.step(action)[0]["actor"]
         print("max |real-side - sim| per term:",
               {name: float(worst[s:s + n].max()) for (name, n), s in
-               zip(obs.ACTOR_TERMS, np.cumsum([0] + [n for _, n in obs.ACTOR_TERMS]))})
+               zip(obs.GRASP_TERMS, np.cumsum([0] + [n for _, n in obs.GRASP_TERMS]))})
         assert worst.max() < 1e-5, worst
     finally:
         env.close()

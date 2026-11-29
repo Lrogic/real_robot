@@ -1,23 +1,31 @@
-"""Hooks that run the jenga policy inside pipeline.tracking_loop.track_live (--manipulation policy).
+"""Hooks that run the skills inside pipeline.tracking_loop.track_live (--manipulation grasp | sequence).
+
+The session runs a sequence of options (options/sequence.py), one at a time: --manipulation
+grasp runs [grasp]; --manipulation sequence runs [grasp, transport, release], each starting
+when the previous one succeeds (with --sequence-safe, on the ready key). A failure, or the
+last option's success, stops the arm at its measured pose.
 
 Each tracking-loop iteration calls before_recovery() after FoundationPose, then
-after_recovery() after SAM recovery. The policy ticks in before_recovery(), so a SAM request or
+after_recovery() after SAM recovery. The tick runs in before_recovery(), so a SAM request or
 re-registration on that frame (which blocks the loop) cannot age the frame the tick observes; a
 tick that falls due during one runs late, on the next frame. after_recovery() takes the frame's
 SAM verdict into the pose trust, so a tick uses the trust left by the previous frame: a tick on
 a SAM frame acts before that frame's verdict, and its logged trust is the previous frame's.
-At each policy tick one robot-state read and the tracked object's original-mesh pose in the
-base frame, T_base_object = T_base_camera @ center_pose @ to_origin, build the observation;
-the actor turns it into a TCP goal (actions.ee_delta_target), and the controller decides
-whether the driver gets it (controller.py has the states). control.mode in the config, or
+At each tick one robot-state read and the tracked block's original-mesh pose in the base
+frame, T_base_object = T_base_camera @ center_pose @ to_origin, symmetry-corrected
+(object_pose.py), go to the active option, which returns a TCP goal; the controller decides
+whether the arm gets it (controller.py has the states). control.mode in the config, or
 --policy-control, picks shadow / step / slow / full. control.ik_solver picks how a goal is
 sent: the driver's Cartesian IK, or the training IK at sim_ik.inner_hz (ik_arm.py); with the
 latter the goal is composed on the robot model's TCP at the measured joints, as in the sim.
 
 In the tracking window:
-    s        move to the ready pose and arm an episode (shadow: arm it in place);
-             while commanding: stop at the current pose and end the episode
-    r        start sending commands; after a tracking hold, resume once the pose is trusted
+    click    with --pick-goal, before the sequence is armed: the block, placed at the release goal
+    Enter    --pick-goal: the block is back at its start after the goal was clicked
+    s        move to the ready pose and arm the sequence (shadow: arm it in place);
+             while commanding: stop at the current pose and end the sequence
+    r        start sending commands; after a tracking hold, resume once the pose is trusted;
+             --sequence-safe: start the next option after one succeeded
     n        step mode: send one policy step
     k        KILL: arm and gripper to gravity compensation until restart
     q / Esc  quit (the arm goes to gravity compensation, then idle after the prompt)
@@ -30,7 +38,7 @@ import json
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import cv2
 import numpy as np
@@ -40,13 +48,18 @@ from calibration.transforms import inv_T
 from ..common.drawing import draw_point_marker, draw_tool, fmt_vec
 from . import controller as ctl
 from . import observations as obs
-from .actions import EeTarget, ee_delta_target, in_workspace
+from .actions import in_workspace
 from .actor import PolicyActor
 from .arm import DryRunPolicyArm, PolicyArm, ready_error
+from .config import ArmConfig, jsonable
 from .ik import DifferentialIK
 from .ik_arm import SimIkPolicyArm
-from .jenga.config import JengaPolicyConfig
-from .jenga.observation_manager import ACTIVE, IDLE, JengaObservationManager
+from .object_pose import ObjectPose
+from .options.base import RUNNING, OptionStep, TickContext
+from .options.goal import ReleaseGoal
+from .options.grasp.config import GraspConfig
+from .options.grasp.option import GraspOption
+from .options.sequence import ACTIVE, IDLE, PENDING, OptionSequence
 from .policy_log import LOG_FILE, PolicyLog, format_summary
 from .robot_state import resolve_robot_identity
 from .symmetry import BOX_SYMMETRY_NAMES
@@ -56,12 +69,13 @@ TCP_COLOR, GOAL_COLOR, MESSAGE_COLOR = (0, 255, 0), (255, 0, 255), (255, 220, 0)
 TARGET_COLOR = (0, 255, 255)
 TRUST_COLORS = {Trust.VERIFIED: (0, 255, 0), Trust.UNVERIFIED_OK: (235, 235, 235), Trust.UNTRUSTED: (255, 60, 60)}
 STATE_COLORS = {ctl.RUNNING: (0, 255, 0), ctl.HOLD_STALE: (255, 220, 0), ctl.HOLD_TRACKING: (255, 60, 60),
-                ctl.KILLED: (255, 60, 60)}
+                ctl.KILLED: (255, 60, 60), ctl.AWAIT_NEXT: (255, 220, 0)}
 AXIS_COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
 STRIP_LINE = 18
-PRINTED_EVENTS = {"episode_armed", "episode_start", "episode_end", "episode_cancelled", "reregistration",
-                  "recovery_disabled", "episode_length_exceeded", "robot_error", "tracking_resumed",
+PRINTED_EVENTS = {"episode_armed", "episode_start", "episode_end", "episode_cancelled", "option_start",
+                  "option_end", "reregistration", "recovery_disabled", "robot_error", "tracking_resumed",
                   "control", "command_error", "kill"}
+MODES = ("grasp", "sequence")
 
 
 class TickSchedule:
@@ -93,18 +107,22 @@ def _pose7(T) -> Optional[list]:
     return None if T is None else obs.pose7(T).tolist()
 
 
+def _list(value) -> Optional[list]:
+    return None if value is None else np.asarray(value).tolist()
+
+
 class PolicySession:
-    def __init__(self, cfg: JengaPolicyConfig, T_base_camera: np.ndarray, arm, actor: PolicyActor, recovery,
-                 log: PolicyLog, save_path: Path, stats_every_s: float, ik: Optional[DifferentialIK] = None):
-        self.cfg = cfg
+    def __init__(self, cfg: ArmConfig, control: ctl.Controller, grasp: GraspConfig, sequence: OptionSequence,
+                 T_base_camera: np.ndarray, arm, recovery, log: PolicyLog, save_path: Path, stats_every_s: float,
+                 ik: Optional[DifferentialIK] = None, goal: Optional[ReleaseGoal] = None):
+        self.cfg, self.control, self.grasp, self.sequence, self.goal = cfg, control, grasp, sequence, goal
         self.X, self.X_inv = T_base_camera, inv_T(T_base_camera)
-        self.arm, self.actor, self.recovery, self.log = arm, actor, recovery, log
+        self.arm, self.recovery, self.log = arm, recovery, log
         self.ik = ik
         self.save_path = save_path
         self.stats_every_s = stats_every_s
-        self.manager = JengaObservationManager(cfg)
+        self.pose = ObjectPose(cfg.box_center, grasp.T_base_initial[:3, :3])
         self.trust = TrustTracker()
-        self.control = ctl.Controller.from_config(cfg)
         self.schedule = TickSchedule(1.0 / self.control.tick_period_s)
         self.keys = {"episode": ord(cfg.episode_key), "ready": ord(cfg.control.ready_key),
                      "kill": ord(cfg.control.kill_key), "step": ord(cfg.control.step_key)}
@@ -113,10 +131,10 @@ class PolicySession:
         self._rec_index: Optional[int] = None
         self._object_name: Optional[str] = None
         self._K = None
-        self._result = None
+        self._tracker = None
+        self._ctx: Optional[TickContext] = None
+        self._step: Optional[OptionStep] = None
         self._robot = None
-        self._target: Optional[EeTarget] = None
-        self._raw_action: Optional[np.ndarray] = None
         self._decision: Optional[ctl.Decision] = None
         self._ready_error = None
         self._last_robot_error: Optional[str] = None
@@ -135,19 +153,21 @@ class PolicySession:
         c, k = self.cfg.control, self.cfg.sim_ik
         ramp = (f", interpolated from the start TCP over {1000 * self.control.step_time_s:g} ms"
                 if k.interpolate_goal else "")
-        goals = (f"goals tracked by the training IK at {k.inner_hz:g} Hz (training {1.0 / self.cfg.sim_dt:g} Hz), "
+        goals = (f"goals tracked by the training IK at {k.inner_hz:g} Hz (training {1.0 / self.grasp.sim_dt:g} Hz), "
                  f"joint goal time {1000 * k.goal_time_s:g} ms{ramp}" if self.ik is not None
                  else f"goals over {1000 * self.control.goal_time_s:.0f} ms")
-        print(f"Policy {self.actor.info.get('experiment')} iteration {self.actor.info.get('iteration')}; "
-              f"control mode {c.mode.upper()}, policy ticks at {1.0 / self.control.tick_period_s:g} Hz, "
-              f"{goals}. Logging: {self.log.path if self.log.enabled else 'off (--manipulation-logging)'}")
+        safe = " (safe: the ready key starts each next option)" if self.sequence.safe else ""
+        print(f"Options {' -> '.join(self.sequence.names)}{safe}; control mode {c.mode.upper()}, ticks at "
+              f"{1.0 / self.control.tick_period_s:g} Hz, {goals}. "
+              f"Logging: {self.log.path if self.log.enabled else 'off (--manipulation-logging)'}")
+        if self.goal is not None:
+            print(f"[policy] {self.goal.message}")
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self.manager.phase != IDLE:
-            self._emit(self.manager.end_episode("tracking stopped"))
+        self._end_sequence("tracking stopped")
         print(f"[policy overall] {self.log.stats_line()}")
         self.log.event("stop", ticks=self.log.ticks, overall_rate_hz=self.log.overall_rate(),
                        overruns=self.log.overruns, control_state=self.control.state)
@@ -155,13 +175,21 @@ class PolicySession:
 
     # ----- hooks called by track_live ---------------------------------------------------
 
-    def on_mouse(self, *_args) -> None:
-        pass
+    def on_mouse(self, event, x, y, _flags, _param) -> None:
+        if event != cv2.EVENT_LBUTTONDOWN or self.goal is None or self._tracker is None or self._K is None:
+            return
+        if self.goal.ready or self._index is None:
+            return
+        if self.sequence.phase != IDLE:
+            return
+        self.goal.click(x, y, self._tracker.objects[self._index], self._K, self.X,
+                        self.trust.state is not Trust.UNTRUSTED)
+        self.message = self.goal.message
 
     def before_recovery(self, tracker, K: np.ndarray, timing) -> None:
-        """The policy tick, after FoundationPose and before SAM recovery on this frame, so a SAM
-        request or re-registration cannot age the frame it observes. Trust is what
-        after_recovery() left after the previous frame's recovery."""
+        """The tick, after FoundationPose and before SAM recovery on this frame, so a SAM request
+        or re-registration cannot age the frame it observes. Trust is what after_recovery() left
+        after the previous frame's recovery."""
         now = time.monotonic()
         update_interval = None if self._last_update_at is None else now - self._last_update_at
         self._last_update_at = now
@@ -169,7 +197,7 @@ class PolicySession:
             if self._last_captured_at is not None:
                 self._frame_gap = timing.captured_at - self._last_captured_at
             self._last_captured_at = timing.captured_at
-        self._K = K
+        self._K, self._tracker = K, tracker
         if self._index is None:
             self._resolve_object(tracker)
 
@@ -189,27 +217,29 @@ class PolicySession:
         if self.arm.killed and self.control.state != ctl.KILLED:  # the IK loop killed the arm
             self._kill(self.arm.kill_reason)
         self._check_ready(robot)
-        result = self.manager.tick(robot, T_raw, trust, timing.frame_number)
-        for event in result.events:
-            self._emit(event, frame_number=timing.frame_number)
-        if result.phase == ACTIVE and self.control.state == ctl.AWAIT_GO and not self.message:
-            self.message = f"episode active: '{self.cfg.control.ready_key}' starts the policy"
 
-        target, raw, action_error = None, None, None
-        if result.vector is not None and robot is not None:
-            raw = self.actor(result.vector)
-            try:
-                target = self._target_for(robot, raw)
-            except ValueError as error:
-                action_error = str(error)
-        elif result.phase == ACTIVE:
-            action_error = "no robot state" if robot is None else "no observation (object pose missing)"
+        choice, reference = self.pose.correct(T_raw)
+        ctx = TickContext(robot=robot, T_raw=T_raw, choice=choice, reference=reference, trust=trust,
+                          frame_number=timing.frame_number, now=tick_at,
+                          T_compose=self._compose_tcp(robot), pose=self.pose,
+                          T_base_goal=self.goal.T_base_goal if self.goal is not None and self.goal.ready else None)
+        option = self.sequence.current if self.sequence.phase != IDLE else None
+        step, events = self.sequence.tick(ctx)
+        for event in events:
+            self._emit(event, frame_number=timing.frame_number)
+        if step is not None and step.status != RUNNING:
+            self._option_ended(option.name, step)
+        if self.sequence.phase == ACTIVE and self.control.state == ctl.AWAIT_GO and not self.message:
+            self.message = f"{self.sequence.current.name} active: '{self.cfg.control.ready_key}' starts it"
+
+        target = None if step is None else step.target
+        action_error = None if step is None else step.action_error
         decision = self.control.tick(ctl.Gate(
             trust=trust, frame_age_s=frame_age, action_error=action_error,
             in_workspace=None if target is None else in_workspace(
                 target.T_base_target[:3, 3], self.cfg.workspace_min, self.cfg.workspace_max)))
         sent, gripper_sent, send_error = False, False, None
-        if decision.send:
+        if decision.send and target is not None:
             try:
                 goal_time = self.control.goal_time_s if self.ik is None else self.control.step_time_s
                 self.arm.send_tcp(target.T_base_target, goal_time, target.T_base_start)
@@ -219,31 +249,35 @@ class PolicySession:
                 send_error = repr(error)
                 self.control.report_send_error(send_error)
                 self._emit({"event": "command_error", "error": send_error}, frame_number=timing.frame_number)
+        reached_send = target is not None and (sent or (self.control.shadow and self.control.state == ctl.RUNNING))
+        if reached_send:
+            self.sequence.stepped(target)
         self._emit_control(timing.frame_number)
         build_s = time.monotonic() - tick_at
-        self._result, self._robot, self._target, self._raw_action, self._decision = \
-            result, robot, target, raw, decision
+        self._ctx, self._step, self._robot, self._decision = ctx, step, robot, decision
 
-        choice = result.choice
+        s = step or OptionStep()
         record = {
             "frame_number": timing.frame_number, "camera_timestamp_ms": timing.camera_timestamp_ms,
             "update_interval_s": update_interval, "frame_gap_s": self._frame_gap, "robot_read_s": robot_read_s,
-            "phase": result.phase, "episode": self.manager.episode if result.phase == ACTIVE else None,
-            "step": result.step, "object": self._object_name,
-            "trust": result.trust, "last_sam_match_frame": self.trust.last_match_frame,
-            "last_trusted_frame": self.manager.last_trusted_frame,
-            "object_pose_raw": _pose7(result.T_raw), "object_pose_corrected": _pose7(result.T_corrected),
-            "T_base_object_raw": None if result.T_raw is None else result.T_raw.tolist(),
-            "symmetry_index": None if choice is None else choice.index,
-            "symmetry": None if choice is None else BOX_SYMMETRY_NAMES[choice.index],
-            "symmetry_angles_deg": None if choice is None else np.degrees(choice.angles_rad).tolist(),
-            "symmetry_reference": result.reference,
-            "goal": None if result.goal is None else result.goal.tolist(),
-            "terms": {name: value.tolist() for name, value in result.terms.items()},
-            "obs": None if result.vector is None else result.vector.tolist(),
+            "phase": self.sequence.phase, "episode": self.sequence.episode if option is not None else None,
+            "option": None if option is None else option.name, "step": s.step, "object": self._object_name,
+            "option_status": None if step is None else s.status, "option_reason": s.reason,
+            "trust": trust, "last_sam_match_frame": self.trust.last_match_frame,
+            "last_trusted_frame": self.pose.last_trusted_frame,
+            "object_pose_raw": _pose7(T_raw), "object_pose_corrected": _pose7(ctx.T_obj),
+            "T_base_object_raw": _list(T_raw),
+            "symmetry_index": None if ctx.choice is None else ctx.choice.index,
+            "symmetry": None if ctx.choice is None else BOX_SYMMETRY_NAMES[ctx.choice.index],
+            "symmetry_angles_deg": None if ctx.choice is None else np.degrees(ctx.choice.angles_rad).tolist(),
+            "symmetry_reference": ctx.reference,
+            "goal": _list(s.goal),
+            "terms": {name: value.tolist() for name, value in s.terms.items()},
+            "obs": _list(s.obs),
+            "option_record": s.record,
             "robot": None if robot is None else robot.to_json(),
             "control_mode": self.control.mode, "control_state": self.control.state,
-            "action_raw": None if raw is None else raw.tolist(),
+            "action_raw": _list(s.raw_action),
             "action_clipped": None if target is None else target.clipped.tolist(),
             "target_tcp": _pose7(None if target is None else target.T_base_target),
             "gripper_target": None if target is None else target.gripper,
@@ -253,11 +287,10 @@ class PolicySession:
             "sim_ik": self.arm.drain_stats() if isinstance(self.arm, SimIkPolicyArm) else None,
         }
         # Summaries start at the ready key and keep the holds, so stale frames stay in frame_age_s.
-        in_summary = result.phase == ACTIVE and self.control.state in ctl.CONTROL_STATES
-        reached_send = sent or (self.control.shadow and self.control.state == ctl.RUNNING)
+        in_summary = option is not None and self.control.state in ctl.CONTROL_STATES
         self.log.tick(record, tick_at, build_s, frame_age, overrun, in_summary, reached_send)
         if tick_at - self._last_print_at >= self.stats_every_s:
-            print(f"[policy recent] {self.log.stats_line()} | {result.phase}, trust {result.trust.value}, "
+            print(f"[policy recent] {self.log.stats_line()} | {self._sequence_state()}, trust {trust.value}, "
                   f"control {self.control.state}")
             self._last_print_at = tick_at
 
@@ -270,19 +303,20 @@ class PolicySession:
         if trust is Trust.VERIFIED:
             T_raw = self._T_base_object(tracker)
             if T_raw is not None:
-                self.manager.note_verified(T_raw, timing.frame_number)
+                self.pose.note_verified(T_raw, timing.frame_number)
 
     def on_key(self, key: int) -> bool:
         """Handle a key; return True to quit."""
         if key in (ord("q"), 27):
             return True
-        if key == self.keys["kill"]:
+        if self.goal is not None and self.goal.key(key):
+            self.message = self.goal.message
+        elif key == self.keys["kill"]:
             self._kill("kill key")
         elif key == self.keys["episode"]:
             self._episode_key()
         elif key == self.keys["ready"]:
-            problem = self.control.press_go(self.manager.phase == ACTIVE, self.trust.state)
-            self.message = problem or ""
+            self._ready_key()
         elif key == self.keys["step"]:
             self.message = self.control.press_step() or ""
         self._emit_control()
@@ -291,48 +325,59 @@ class PolicySession:
     def draw(self, rgb: np.ndarray) -> np.ndarray:
         """Markers on the image only; the text is in draw_strip, below the image."""
         vis = rgb.copy()
-        K, result, m = self._K, self._result, self.manager
+        K, ctx, step = self._K, self._ctx, self._step
         if K is not None:
             if self._robot is not None:
                 draw_tool(vis, self.X_inv, self._robot.T_base_tcp, TCP_COLOR, K)
-            if self._target is not None:
-                draw_tool(vis, self.X_inv, self._target.T_base_target, TARGET_COLOR, K)
-            if result is not None and result.T_corrected is not None:
-                self._draw_axes(vis, result.T_corrected, K)
-            if m.phase == ACTIVE and m.goal is not None:
-                draw_point_marker(vis, self.X_inv, m.goal, GOAL_COLOR, K, from_base=m.initial_pose[:3, 3])
+            if step is not None and step.target is not None:
+                draw_tool(vis, self.X_inv, step.target.T_base_target, TARGET_COLOR, K)
+            if ctx is not None and ctx.T_obj is not None:
+                self._draw_axes(vis, ctx.T_obj, K)
+            if self.goal is not None and self.goal.T_base_goal is not None:
+                self._draw_axes(vis, self.goal.T_base_goal, K, length=0.02)
+            if step is not None and step.goal is not None:
+                draw_point_marker(vis, self.X_inv, step.goal, GOAL_COLOR, K, from_base=step.goal_from)
         return vis
 
     def draw_strip(self, width: int) -> np.ndarray:
-        """Policy status as a strip under the image (tracking_loop stacks it below recovery's)."""
-        result, m, c, target = self._result, self.manager, self.control, self._target
+        """Status as a strip under the image (tracking_loop stacks it below recovery's)."""
+        ctx, step, c = self._ctx, self._step, self.control
         rate = self.log.recent_rate()
-        step = f" step {m.step}/{self.cfg.episode_steps}" if m.phase == ACTIVE else ""
         dry = " DRY RUN" if self.arm.dry_run else ""
         control = c.state
         if self._decision is not None and self._decision.reason and c.state in ctl.CONTROL_STATES:
             control += f" ({self._decision.reason})"
+        elif c.state == ctl.AWAIT_NEXT and self.sequence.waiting:
+            control += f" ({self.sequence.waiting})"
         if c.state == ctl.MOVING and self._ready_error is not None:
             control += (f" (joint err {np.degrees(self._ready_error[0]):.1f} deg, "
                         f"gripper {1000 * self._ready_error[1]:.1f} mm)")
-        lines = [(f"POLICY {c.mode.upper()}{dry} | {control} | ep {m.episode} {m.phase}{step} | "
+        lines = [(f"POLICY {c.mode.upper()}{dry} | {control} | ep {self.sequence.episode} {self._sequence_state()} | "
                   f"{'-' if rate is None else f'{rate:.1f}'}/{1.0 / c.tick_period_s:g} Hz",
                   STATE_COLORS.get(c.state, (235, 235, 235)))]
-        if result is not None:
-            sym = "-" if result.choice is None else BOX_SYMMETRY_NAMES[result.choice.index]
-            line = f"{self._object_name} trust {result.trust.value} | symmetry {sym}"
-            if "gripper_width" in result.terms:
-                line += f" | gripper closure {result.terms['gripper_width'][0]:.2f}"
-            lines.append((line, TRUST_COLORS[result.trust]))
-            if "tcp_to_obj_pos" in result.terms:
-                line = f"tcp to obj {fmt_vec(result.terms['tcp_to_obj_pos'])} m"
-                if "obj_to_goal_pos" in result.terms:
-                    line += f" | obj to goal {fmt_vec(result.terms['obj_to_goal_pos'])} m"
+        if ctx is not None:
+            sym = "-" if ctx.choice is None else BOX_SYMMETRY_NAMES[ctx.choice.index]
+            line = f"{self._object_name} trust {ctx.trust.value} | symmetry {sym}"
+            terms = {} if step is None else step.terms
+            if "gripper_width" in terms:
+                line += f" | gripper closure {terms['gripper_width'][0]:.2f}"
+            lines.append((line, TRUST_COLORS[ctx.trust]))
+            tcp_to_obj = terms.get("tcp_to_obj_pos", terms.get("tcp_to_obj_pose"))
+            if tcp_to_obj is not None:
+                line = f"tcp to obj {fmt_vec(tcp_to_obj[:3])} m"
+                obj_to_goal = terms.get("obj_to_goal_pos", terms.get("obj_to_goal_pose"))
+                if obj_to_goal is not None:
+                    line += f" | obj to goal {fmt_vec(obj_to_goal[:3])} m"
                 lines.append((line, TCP_COLOR))
-        if target is not None and self._raw_action is not None:
-            lines.append((f"dp {fmt_vec(1000 * target.delta_pos)} mm | dr {fmt_vec(np.degrees(target.delta_rotvec))} "
-                          f"deg | {'OPEN' if target.gripper_open else 'CLOSE'} {self._raw_action[6]:+.2f}",
-                          TARGET_COLOR))
+        if step is not None and step.target is not None:
+            t = step.target
+            grip = "OPEN" if t.gripper_open else "CLOSE"
+            if step.raw_action is not None:
+                grip += f" {step.raw_action[6]:+.2f}"
+            lines.append((f"dp {fmt_vec(1000 * t.delta_pos)} mm | dr {fmt_vec(np.degrees(t.delta_rotvec))} "
+                          f"deg | {grip}", TARGET_COLOR))
+        if self.goal is not None and not self.goal.ready:
+            lines.append((self.goal.message, MESSAGE_COLOR))
         if self.message:
             lines.append((self.message, MESSAGE_COLOR))
         k = self.cfg.control
@@ -344,20 +389,59 @@ class PolicySession:
                         cv2.LINE_AA)
         return strip
 
-    # ----- control ----------------------------------------------------------------------
+    # ----- sequence and control -----------------------------------------------------------
 
-    def _target_for(self, robot, raw: np.ndarray) -> EeTarget:
-        cfg = self.cfg
-        T_base_tcp = robot.T_base_tcp if self.ik is None else self.ik.fk(robot.arm_q)
-        return ee_delta_target(T_base_tcp, raw, pos_scale=cfg.ee_pos_scale, rot_scale=cfg.ee_rot_scale,
-                               gripper_open=cfg.gripper_open, gripper_closed=cfg.gripper_closed,
-                               action_scale=cfg.control.action_scale)
+    def _sequence_state(self) -> str:
+        seq = self.sequence
+        if seq.phase == IDLE:
+            return "idle"
+        option = seq.current
+        detail = option.status_line() if seq.phase == ACTIVE else None
+        return f"{seq.phase} {detail or option.name}"
+
+    def _compose_tcp(self, robot) -> Optional[np.ndarray]:
+        """The TCP the actions are composed on: the model's at the measured joints with the sim IK."""
+        if robot is None:
+            return None
+        return robot.T_base_tcp if self.ik is None else self.ik.fk(robot.arm_q)
+
+    def _option_ended(self, name: str, step: OptionStep) -> None:
+        if self.sequence.phase == PENDING:
+            nxt = self.sequence.current.name
+            self.control.option_done(name, nxt, wait=self.sequence.safe)
+            self.message = (f"{name} succeeded: '{self.cfg.control.ready_key}' starts {nxt}" if self.sequence.safe
+                            else f"{name} succeeded; starting {nxt}")
+            return
+        done = f"{name} {step.status}: {step.reason}"
+        self._stop_at_current_pose()
+        self.control.finish(done)
+        self._end_sequence(done)
+        self.message = f"{done}; '{self.cfg.episode_key}' moves to the ready pose for a new sequence"
+
+    def _ready_key(self) -> None:
+        if self.sequence.phase == PENDING and self.control.state == ctl.AWAIT_NEXT:
+            if self._ctx is None:
+                return
+            problem, events = self.sequence.try_start(self._ctx)
+            for event in events:
+                self._emit(event)
+            if problem is not None:
+                self.message = f"{self.sequence.current.name} cannot start: {problem}"
+                return
+        problem = self.control.press_go(self.sequence.phase == ACTIVE, self.trust.state)
+        self.message = problem or ""
+
+    def _end_sequence(self, reason: str) -> None:
+        for event in self.sequence.end(reason):
+            self._emit(event)
 
     def _episode_key(self) -> None:
+        if self.control.state in (ctl.GRAVITY, ctl.HOLDING) and self.goal is not None and not self.goal.ready:
+            self.message = f"set the release goal first: {self.goal.message}"
+            return
         do = self.control.press_episode()
         if do == ctl.DO_READY:
-            if self.manager.phase != IDLE:
-                self._emit(self.manager.end_episode("ready move"))
+            self._end_sequence("ready move")
             try:
                 self.arm.move_to_ready(self.cfg.ready_joint_pos, self.cfg.ready_gripper,
                                        self.cfg.control.ready_move_time_s)
@@ -366,15 +450,18 @@ class PolicySession:
                 self._emit({"event": "command_error", "error": repr(error), "during": "ready move"})
                 self._kill(f"ready move failed: {error!r}")
         elif do == ctl.DO_ARM:
-            self._emit(self.manager.arm_episode())
-            self.message = "episode armed (shadow): waiting for a trusted object pose"
+            self._arm_sequence()
+            self.message = "armed (shadow): waiting for a trusted object pose"
         elif do == ctl.DO_STOP:
             self._stop_at_current_pose()
-            if self.manager.phase != IDLE:
-                self._emit(self.manager.end_episode("key"))
-            self.message = f"stopped; '{self.cfg.episode_key}' moves to the ready pose for a new episode"
+            self._end_sequence("key")
+            self.message = f"stopped; '{self.cfg.episode_key}' moves to the ready pose for a new sequence"
         elif do == ctl.DO_NOTHING and self.control.state == ctl.KILLED:
             self.message = "arm was killed; restart to command it again"
+
+    def _arm_sequence(self) -> None:
+        self.pose.reset()
+        self._emit(self.sequence.arm())
 
     def _check_ready(self, robot) -> None:
         if self.control.state != ctl.MOVING:
@@ -390,7 +477,7 @@ class PolicySession:
                        and self._ready_error[1] <= self.cfg.control.ready_gripper_tolerance)
         if reached:
             self.control.ready_reached()
-            self._emit(self.manager.arm_episode())
+            self._arm_sequence()
             self.message = "at the ready pose: waiting for a trusted object pose"
             self._ready_error = None
 
@@ -425,8 +512,7 @@ class PolicySession:
         self.arm.kill(reason)
         self.control.kill(reason)
         self._emit({"event": "kill", "reason": reason})
-        if self.manager.phase != IDLE:
-            self._emit(self.manager.end_episode("killed"))
+        self._end_sequence("killed")
         self.message = "KILLED: gravity compensation; restart to command the arm again"
 
     def _emit_control(self, frame_number: Optional[int] = None) -> None:
@@ -453,12 +539,12 @@ class PolicySession:
                 cv2.line(vis, origin, tip, color, 2, cv2.LINE_AA)
 
     def _resolve_object(self, tracker) -> None:
-        """The tracked object to observe: config tracked_name, else the one whose mesh is the scene's."""
+        """The tracked block: config tracked_name, else the one whose mesh is the grasp scene's."""
         from pipeline.run_folder import load_run
 
         meshes = {o.name: o.mesh_path for o in load_run(self.save_path).objects}
         names = [t.name for t in tracker.objects]
-        want = _file_digest(self.cfg.mesh_path)
+        want = _file_digest(self.grasp.mesh_path)
         if self.cfg.tracked_name is not None:
             if self.cfg.tracked_name not in names:
                 raise ValueError(f"object.tracked_name {self.cfg.tracked_name!r} is not tracked; tracked: {names}")
@@ -466,13 +552,13 @@ class PolicySession:
         else:
             matches = [n for n in names if meshes.get(n) is not None and _file_digest(meshes[n]) == want]
             if len(matches) != 1:
-                raise ValueError(f"{len(matches)} tracked objects use the scene mesh {self.cfg.mesh_path} "
+                raise ValueError(f"{len(matches)} tracked objects use the scene mesh {self.grasp.mesh_path} "
                                  f"(tracked: { {n: str(meshes.get(n)) for n in names} }); "
                                  "set object.tracked_name in the policy config")
             name = matches[0]
         same_mesh = meshes.get(name) is not None and _file_digest(meshes[name]) == want
         if not same_mesh:
-            print(f"WARNING: {name} tracks {meshes.get(name)}, not the training mesh {self.cfg.mesh_path}; "
+            print(f"WARNING: {name} tracks {meshes.get(name)}, not the training mesh {self.grasp.mesh_path}; "
                   "its mesh frame may differ from the simulated object's")
         self._index = names.index(name)
         rec_names = [s.name for s in self.recovery.states]
@@ -492,30 +578,80 @@ class PolicySession:
         self.log.event(event["event"], **data)
         if event["event"] in PRINTED_EVENTS:
             brief = {k: v for k, v in data.items()
-                     if not k.startswith("T_") and k not in ("symmetry_angles_deg", "summary")}
+                     if not k.startswith("T_") and k not in ("symmetry_angles_deg", "summary", "waypoints")}
             print(f"[policy] {event['event']} {json.dumps(brief, default=str)}")
         if "summary" in data:
             print(f"[policy episode {data['episode']}] {format_summary(data['summary'])}")
 
 
-@contextmanager
-def policy_session(args, recovery, camera):
-    """Load the config and policy, connect the arm (unless dry run), yield a started PolicySession.
+# ----- construction -----------------------------------------------------------------------
 
-    camera: the held camera arm's CameraPose (vision pipeline/robot_arm/camera_arm.py)."""
-    if recovery is None:
-        raise ValueError("--manipulation policy requires --recovery")
-    cfg = JengaPolicyConfig.load(args.manipulation_config).with_mode(getattr(args, "policy_control", None))
+
+def _load_actor(cfg, terms, name: str) -> PolicyActor:
     if cfg.checkpoint is None:
         raise ValueError(f"{cfg.path}: policy.checkpoint is not set")
-    actor = PolicyActor.load(cfg.checkpoint, cfg)
+    actor = PolicyActor.load(cfg.checkpoint, cfg, terms)
     actor(actor.obs_mean)  # first numpy call is slow; keep it off the first tick
-    print(f"Policy {cfg.checkpoint} (iteration {actor.info.get('iteration')}) matches the scene and task.")
-    trained, used = actor.info["trained_interpolate_goal"], cfg.sim_ik.interpolate_goal
+    print(f"{name} policy {cfg.checkpoint} (iteration {actor.info.get('iteration')}) matches its scene and task.")
+    return actor
+
+
+def _warn_interpolation(actor: PolicyActor, arm_cfg: ArmConfig, name: str) -> None:
+    trained, used = actor.info["trained_interpolate_goal"], arm_cfg.sim_ik.interpolate_goal
     if trained != used:
-        print(f"WARNING: the policy was trained {'with' if trained else 'without'} goal interpolation, but "
+        print(f"WARNING: the {name} policy was trained {'with' if trained else 'without'} goal interpolation, but "
               f"sim_ik.interpolate_goal is {str(used).lower()}"
-              + ("" if cfg.control.ik_solver == "sim" else " (control.ik_solver: driver cannot interpolate)") + ".")
+              + ("" if arm_cfg.control.ik_solver == "sim" else " (control.ik_solver: driver cannot interpolate)")
+              + ".")
+
+
+def build_options(cfg: ArmConfig, grasp_cfg: GraspConfig, mode: str, control: ctl.Controller, save_path: Path,
+                  pick_goal: bool = False):
+    """(options, release goal or None, their descriptions, actor infos) for a mode."""
+    if mode not in MODES:
+        raise ValueError(f"unknown manipulation mode {mode!r}; expected one of {MODES}")
+    grasp_actor = _load_actor(grasp_cfg, obs.GRASP_TERMS, "grasp")
+    _warn_interpolation(grasp_actor, cfg, "grasp")
+    options: List = [GraspOption(grasp_cfg, grasp_actor, cfg.control.action_scale)]
+    described = {"grasp": grasp_cfg.describe()}
+    actors = {"grasp": grasp_actor.info}
+    goal = None
+    if mode == "sequence":
+        from .options.release.config import ReleaseConfig
+        from .options.release.observations import RELEASE_TERMS
+        from .options.release.option import ReleaseOption
+        from .options.transport.option import TransportConfig, TransportOption
+
+        for name in ("transport", "release"):
+            if name not in cfg.options:
+                raise ValueError(f"{cfg.path}: options.{name} is not set")
+        release_cfg = ReleaseConfig.load(cfg)
+        release_cfg.check_matches(grasp_cfg)
+        release_actor = _load_actor(release_cfg, RELEASE_TERMS, "release")
+        _warn_interpolation(release_actor, cfg, "release")
+        transport_cfg = TransportConfig.load(cfg.options["transport"])
+        options += [TransportOption(transport_cfg, control.step_time_s, cfg.gripper_closed, release_cfg.start_problem),
+                    ReleaseOption(release_cfg, release_actor, cfg.control.action_scale)]
+        described.update(transport=jsonable(transport_cfg), release=release_cfg.describe())
+        actors["release"] = release_actor.info
+        goal = ReleaseGoal(Path(save_path) / cfg.goal_file, pick_goal)
+    return options, goal, described, actors
+
+
+@contextmanager
+def policy_session(args, recovery, camera):
+    """Load the configs and policies, connect the arm (unless dry run), yield a started PolicySession.
+
+    args.manipulation: grasp | sequence. camera: the held camera arm's CameraPose (vision
+    pipeline/robot_arm/camera_arm.py)."""
+    if recovery is None:
+        raise ValueError(f"--manipulation {args.manipulation} requires --recovery")
+    cfg = ArmConfig.load(args.manipulation_config).with_mode(getattr(args, "policy_control", None))
+    grasp_cfg = GraspConfig.load(cfg)
+    control = ctl.Controller.from_config(cfg, grasp_cfg.control_hz)
+    options, goal, described, actors = build_options(
+        cfg, grasp_cfg, args.manipulation, control, args.save_path, bool(getattr(args, "pick_goal", False)))
+    sequence = OptionSequence(options, safe=bool(getattr(args, "sequence_safe", False)))
     cal_path, cal, X = camera.calibration, camera.manipulator_calibration_json(), camera.T_base_camera
     print(f"Camera {camera.mode}: T_base_camera from {cal_path}; camera at {np.round(X[:3, 3], 3)} m in the base frame.")
     ik = None
@@ -535,11 +671,14 @@ def policy_session(args, recovery, camera):
     log = PolicyLog(args.save_path / LOG_FILE if args.manipulation_logging else None, cfg.logging.summary_fields)
     try:
         with arm:
-            session = PolicySession(cfg, X, arm, actor, recovery, log, args.save_path, args.stats_every, ik)
-            session.start({"config": cfg.describe(), "calibration": str(cal_path), "T_base_camera": X.tolist(),
-                           "camera": camera.to_json(),
-                           "robot": arm.info, "dry_run": bool(args.manipulation_dry_run),
-                           "policy": actor.info, "obs_layout": [list(t) for t in obs.ACTOR_TERMS]})
+            session = PolicySession(cfg, control, grasp_cfg, sequence, X, arm, recovery, log, args.save_path,
+                                    args.stats_every, ik, goal)
+            session.start({"mode": args.manipulation, "safe": sequence.safe, "config": cfg.describe(),
+                           "options": described, "calibration": str(cal_path), "T_base_camera": X.tolist(),
+                           "camera": camera.to_json(), "robot": arm.info, "dry_run": bool(args.manipulation_dry_run),
+                           "policies": actors,
+                           "release_goal": None if goal is None or goal.T_base_goal is None
+                           else goal.T_base_goal.tolist()})
             try:
                 yield session
             finally:

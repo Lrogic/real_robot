@@ -2,7 +2,7 @@
 
 PolicyActor.load reads model_*.pt and the run's params/env.yaml and params/agent.yaml, and
 refuses to build if the run does not match the deployment: the actor observation terms and
-order (observations.ACTOR_TERMS), the action terms and scales, the gripper positions, the
+order (the option's layout, e.g. observations.GRASP_TERMS), the action terms and scales, the gripper positions, the
 control rate, and the network type. The deterministic action is the MLP output (the mean of
 the Gaussian), as mjlab play uses it; the env clips it later (actions.ee_delta_target).
 """
@@ -16,7 +16,7 @@ from typing import List, Tuple
 import numpy as np
 import yaml
 
-from .observations import ACTOR_DIM, ACTOR_TERMS
+from .observations import GRASP_TERMS, layout_dim
 
 ACTION_DIM = 7  # ee delta pose (6) + binary gripper (1)
 # rsl_rl EmpiricalNormalization's default eps; it is not stored in the checkpoint.
@@ -47,7 +47,7 @@ def _close(a, b, tol=1e-9) -> bool:
     return a is not None and b is not None and abs(float(a) - float(b)) <= tol
 
 
-def check_run(env: dict, agent: dict, cfg) -> List[str]:
+def check_run(env: dict, agent: dict, cfg, terms=GRASP_TERMS) -> List[str]:
     """Every mismatch between a training run's saved configs and the deployment config."""
     problems = []
     actor = agent.get("actor", {})
@@ -63,13 +63,13 @@ def check_run(env: dict, agent: dict, cfg) -> List[str]:
         problems.append(f"agent obs_groups.actor is {agent.get('obs_groups', {}).get('actor')!r}, expected ['actor']")
 
     group = env.get("observations", {}).get("actor", {})
-    terms = group.get("terms", {})
-    names = [n for n, _ in ACTOR_TERMS]
-    if list(terms) != names:
-        problems.append(f"env actor observation terms are {list(terms)}, expected {names}")
+    trained = group.get("terms", {})
+    names = [n for n, _ in terms]
+    if list(trained) != names:
+        problems.append(f"env actor observation terms are {list(trained)}, expected {names}")
     if group.get("history_length") not in (None, 0) or group.get("enable_corruption"):
         problems.append("env actor observation group has history or corruption enabled")
-    for name, term in terms.items():
+    for name, term in trained.items():
         if term.get("history_length") not in (None, 0) or term.get("clip") is not None \
                 or term.get("scale") is not None or term.get("delay_max_lag") not in (None, 0):
             problems.append(f"env actor term {name} has history, clip, scale or delay")
@@ -116,7 +116,7 @@ class PolicyActor:
     info: dict = field(default_factory=dict)
 
     @classmethod
-    def load(cls, checkpoint: Path, cfg) -> "PolicyActor":
+    def load(cls, checkpoint: Path, cfg, terms=GRASP_TERMS) -> "PolicyActor":
         import torch
 
         checkpoint = Path(checkpoint)
@@ -124,7 +124,8 @@ class PolicyActor:
             raise FileNotFoundError(f"policy checkpoint {checkpoint} not found (policy.checkpoint)")
         params = checkpoint.parent / "params"
         env, agent = load_run_yaml(params / "env.yaml"), load_run_yaml(params / "agent.yaml")
-        problems = check_run(env, agent, cfg)
+        problems = check_run(env, agent, cfg, terms)
+        dim = layout_dim(terms)
 
         state = torch.load(checkpoint, map_location="cpu", weights_only=False)
         actor = {k: v.detach().cpu().numpy().astype(np.float64) for k, v in state["actor_state_dict"].items()
@@ -137,8 +138,8 @@ class PolicyActor:
         if not layers:
             raise ValueError(f"{checkpoint}: no mlp.* weights in actor_state_dict")
         hidden = [W.shape[0] for W, _ in layers[:-1]]
-        if layers[0][0].shape[1] != ACTOR_DIM:
-            problems.append(f"actor input size {layers[0][0].shape[1]} != {ACTOR_DIM} observations")
+        if layers[0][0].shape[1] != dim:
+            problems.append(f"actor input size {layers[0][0].shape[1]} != {dim} observations")
         if layers[-1][0].shape[0] != ACTION_DIM:
             problems.append(f"actor output size {layers[-1][0].shape[0]} != {ACTION_DIM} actions")
         if hidden != list(agent.get("actor", {}).get("hidden_dims", [])):
@@ -149,8 +150,8 @@ class PolicyActor:
         if problems:
             raise ValueError(f"policy run {checkpoint.parent} does not match the deployment config:\n  - "
                              + "\n  - ".join(problems))
-        mean = actor["obs_normalizer._mean"].reshape(ACTOR_DIM)
-        std = actor["obs_normalizer._std"].reshape(ACTOR_DIM)
+        mean = actor["obs_normalizer._mean"].reshape(dim)
+        std = actor["obs_normalizer._std"].reshape(dim)
         info = {"checkpoint": str(checkpoint), "iteration": state.get("iter"), "hidden_dims": hidden,
                 "experiment": agent.get("experiment_name"),
                 "normalizer_count": float(actor.get("obs_normalizer.count", np.nan)),
@@ -160,7 +161,7 @@ class PolicyActor:
         return cls(path=checkpoint, layers=layers, obs_mean=mean, obs_std=std, info=info)
 
     def normalize(self, obs: np.ndarray) -> np.ndarray:
-        return (np.asarray(obs, dtype=np.float64).reshape(ACTOR_DIM) - self.obs_mean) / (self.obs_std + NORMALIZER_EPS)
+        return (np.asarray(obs, dtype=np.float64).reshape(self.obs_mean.size) - self.obs_mean) / (self.obs_std + NORMALIZER_EPS)
 
     def __call__(self, obs: np.ndarray) -> np.ndarray:
         """Raw (unclipped) action for one actor observation vector."""

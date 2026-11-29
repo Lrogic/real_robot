@@ -101,8 +101,14 @@ class CliTest(unittest.TestCase):
         args = parse("--manipulation", "basic", "--manipulation-dry-run")
         self.assertEqual(args.manipulation, "basic")
         self.assertTrue(args.manipulation_dry_run)
-        self.assertEqual(parse("--recovery", "--manipulation", "policy").manipulation, "policy")
-        self.assertIn("requires --recovery", parse_error("--manipulation", "policy"))
+        for mode in ("grasp", "sequence"):
+            self.assertEqual(parse("--recovery", "--manipulation", mode).manipulation, mode)
+            self.assertIn("requires --recovery", parse_error("--manipulation", mode))
+        self.assertIn("invalid choice", parse_error("--manipulation", "policy"))
+        args = parse("--recovery", "--manipulation", "sequence", "--sequence-safe", "--pick-goal")
+        self.assertTrue(args.sequence_safe and args.pick_goal)
+        for flag in ("--sequence-safe", "--pick-goal"):
+            self.assertIn("requires --manipulation sequence", parse_error("--recovery", "--manipulation", "grasp", flag))
         self.assertIn("invalid choice", parse_error("--manipulation", "nope"))
         self.assertIn("argument --manipulation", parse_error("--manipulation"))
         self.assertIn("requires --manipulation", parse_error("--manipulation-dry-run"))

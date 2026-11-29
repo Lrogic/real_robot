@@ -1,34 +1,18 @@
-# Real-robot deployment of the MuJoCo jenga grasp/lift/hold policy.
+# Arm-level settings of the real-robot policy session, shared by every option (grasp, transport,
+# release): one arm, one IK, one tracked block. Each option's own settings are in its config.yaml.
 # Relative paths are relative to this file. Lengths in metres.
 
-sim:
-  # The scene and task the policy was trained on. Read for: robot base pose, the action
-  # space (only ee_delta_pose_binary_gripper is supported), the jenga mesh and its training
-  # reset pose (symmetry reference), target_lift_height (goal), control_hz (observation
-  # rate), episode_steps and the action scales (ee_pos_scale, ee_rot_scale).
-  # Each of scene and task: a path is used as given; null reads the copy the checkpoint's run
-  # saved (<run>/params/scene.json, task.json; runs since 2026-11-10), and is an error when
-  # the run has none. The original policy's run predates the copies, so both are set for it:
-  # grasp_wxai.json is the one checked-in task and is that policy's task as written.
-  # Flat block (lying on its broad face), base 8.1 mm above the table: needs both arms' joint
-  # offsets set (docs/arm_joint_offsets.md).
-  scene: ../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_flat_wxai_friction_grip_base8mm.json
-  task: ../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp_table_contact.json
-  # Upright-block policy (joint_friction-no_slip_interpolation):
-  # scene: ../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction_grip.json
-  # scene: ../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction.json
-  # task: ../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp.json
+options:
+  # Each option's own config. --manipulation grasp runs [grasp]; --manipulation sequence runs
+  # [grasp, transport, release]. Relative paths are relative to this file.
+  grasp: options/grasp/config.yaml
+  transport: options/transport/config.yaml
+  release: options/release/config.yaml
 
-policy:
-  # rsl_rl checkpoint (actor weights and observation normalizer). The run's params/env.yaml
-  # and params/agent.yaml are checked against the scene, the task and this file at startup.
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/10HZ-gripper-interpolation-collision-hold-delay/2026-11-11_16-04-26/model_999.pt
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/grasp_jenga_DR_adjusted_gripper_width_with_grav_comp_real_robot_parameters_higher_gain_adjusted_quat/2026-10-28_14-55-03/model_999.pt
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/gripper_modelling-smooth_control-collision-delay-hold/2026-11-10_17-00-53/model_999.pt
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/joint_friction_model-command_delay-goal_time_model/2026-11-11_17-21-17/model_750.pt
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/joint_friction_model-command_delay-no_joint_goal-interpolation-10Hz-no_pose_delay-no_hold_prob-no_table_collision-no_gripper_switch/2026-11-11_18-09-48/model_600.pt
-  # checkpoint: ../../../sim/mujoco/logs/rsl_rl/joint_friction-no_slip_interpolation/2026-11-19_14-33-28/model_999.pt
-  checkpoint: ../../../sim/mujoco/logs/rsl_rl/grasp_jenga_flat/2026-11-27_09-58-52/model_999.pt
+release_goal:
+  # The release goal demonstrated with --pick-goal (the block's clicked pose), in the run folder;
+  # runs without --pick-goal reuse it.
+  file: release_goal.json
 
 object:
   # Tracked object to build observations for. null finds the one whose saved mesh is the
@@ -55,7 +39,7 @@ robot:
   end_effector: null
 
 episode:
-  # Moves the arm to the ready pose and arms an episode; while commanding, stops and holds.
+  # Moves the arm to the ready pose and arms the sequence; while commanding, stops and holds.
   key: s
 
 control:
@@ -100,7 +84,7 @@ sim_ik:
   # control.ik_solver = sim. The robot model the IK solves on: only its kinematics, joint
   # ranges and actuator ctrlranges are used, which wxai_base.xml shares with the training
   # model wxai_base_real_robot.xml.
-  model: ../../../sim/mujoco/assets/robots/trossen_wxai_base/wxai/wxai_base.xml
+  model: ../../sim/mujoco/assets/robots/trossen_wxai_base/wxai/wxai_base.xml
   site: ee_site
   # IK solves (and joint commands) per second; training solves once per 2 ms physics step.
   inner_hz: 500.0

@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from manipulation.policy.actions import ee_delta_target  # noqa: E402
 from manipulation.policy.ik import DifferentialIK  # noqa: E402
 from manipulation.policy.ik_arm import SimIkPolicyArm  # noqa: E402
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 TAU_S = 0.03
 
@@ -69,36 +70,37 @@ class FakeDriver:
 
 @pytest.fixture()
 def setup():
-    cfg = JengaPolicyConfig.load()
-    k = cfg.sim_ik
-    ik = DifferentialIK(k.model, k.site, k.params, cfg.ready_joint_pos)
+    arm_cfg = ArmConfig.load()
+    cfg = GraspConfig.load(arm_cfg)
+    k = arm_cfg.sim_ik
+    ik = DifferentialIK(k.model, k.site, k.params, arm_cfg.ready_joint_pos)
     arm = SimIkPolicyArm({"ip": "fake"}, 0.002, ik, k.inner_hz, k.goal_time_s)
-    arm.driver = FakeDriver(cfg.ready_joint_pos)
+    arm.driver = FakeDriver(arm_cfg.ready_joint_pos)
     arm.position_mode, arm.gripper_range = True, (0.002, 0.042)
-    yield cfg, ik, arm
+    yield arm_cfg, cfg, ik, arm
     arm._stop_loop()
 
 
-def _goal(cfg, ik, action):
-    return ee_delta_target(ik.fk(cfg.ready_joint_pos), [*action, 1.0], pos_scale=cfg.ee_pos_scale,
+def _goal(arm_cfg, cfg, ik, action):
+    return ee_delta_target(ik.fk(arm_cfg.ready_joint_pos), [*action, 1.0], pos_scale=cfg.ee_pos_scale,
                            rot_scale=cfg.ee_rot_scale, gripper_open=0.04, gripper_closed=0.0).T_base_target
 
 
 def test_tracks_held_goal_at_inner_rate(setup):
-    cfg, ik, arm = setup
-    T_goal = _goal(cfg, ik, [1.0, -1.0, -1.0, 0.0, 0.0, 1.0])
+    arm_cfg, cfg, ik, arm = setup
+    T_goal = _goal(arm_cfg, cfg, ik, [1.0, -1.0, -1.0, 0.0, 0.0, 1.0])
     arm.send_tcp(T_goal, 0.05)
     time.sleep(0.6)
     stats = arm.drain_stats()
     T = ik.fk(arm.driver.q)
-    assert arm.driver.goal_times == {(cfg.sim_ik.goal_time_s, False)}
+    assert arm.driver.goal_times == {(arm_cfg.sim_ik.goal_time_s, False)}
     arm.hold_at(arm.driver.q, 0.2)
     sends = list(arm.driver.sends[:-1])  # the last is hold_at's stop
     time.sleep(0.05)
     assert len(arm.driver.sends) == len(sends) + 1  # hold_at stops the loop
     rate = (len(sends) - 1) / (sends[-1] - sends[0])
     print(f"inner loop {rate:.0f} Hz; stats {stats}")
-    assert rate == pytest.approx(cfg.sim_ik.inner_hz, rel=0.1)
+    assert rate == pytest.approx(arm_cfg.sim_ik.inner_hz, rel=0.1)
     assert np.linalg.norm(T[:3, 3] - T_goal[:3, 3]) < 1e-4
     assert np.allclose(T[:3, :3], T_goal[:3, :3], atol=1e-3)
 
@@ -116,11 +118,11 @@ def _record_alpha(ik):
 
 
 def test_interpolates_the_subgoal_over_the_step(setup):
-    cfg, ik, arm = setup
+    arm_cfg, cfg, ik, arm = setup
     arm.interpolate_goal = True
-    solves, ramp_s, period = _record_alpha(ik), 0.2, 1.0 / cfg.sim_ik.inner_hz
-    T_start = ik.fk(cfg.ready_joint_pos)
-    T_goal = _goal(cfg, ik, [1.0, -1.0, -1.0, 0.0, 0.0, 1.0])
+    solves, ramp_s, period = _record_alpha(ik), 0.2, 1.0 / arm_cfg.sim_ik.inner_hz
+    T_start = ik.fk(arm_cfg.ready_joint_pos)
+    T_goal = _goal(arm_cfg, cfg, ik, [1.0, -1.0, -1.0, 0.0, 0.0, 1.0])
     sent_at = time.monotonic()
     arm.send_tcp(T_goal, ramp_s, T_start)
     time.sleep(0.1)
@@ -131,7 +133,7 @@ def test_interpolates_the_subgoal_over_the_step(setup):
     assert arm.drain_stats()["last_alpha"] == 1.0
     first = len(solves)
     ramp = [(t, a) for t, a in solves if a < 1.0]
-    assert len(ramp) > 0.8 * ramp_s * cfg.sim_ik.inner_hz
+    assert len(ramp) > 0.8 * ramp_s * arm_cfg.sim_ik.inner_hz
     for t, alpha in ramp:  # the fraction of the step passed, one loop period ahead
         assert alpha == pytest.approx((t - sent_at + period) / ramp_s, abs=0.02)
     assert all(a == 1.0 for _, a in solves[len(ramp):])  # then it stays on the goal
@@ -139,7 +141,7 @@ def test_interpolates_the_subgoal_over_the_step(setup):
 
     # A new goal starts a new ramp from its own start pose.
     T_start = ik.fk(arm.driver.q)
-    arm.send_tcp(_goal(cfg, ik, [0, 0, 0, 0, 0, 0]), ramp_s, T_start)
+    arm.send_tcp(_goal(arm_cfg, cfg, ik, [0, 0, 0, 0, 0, 0]), ramp_s, T_start)
     time.sleep(0.05)
     assert 0.0 < solves[first][1] < 0.1 and solves[-1][1] < 1.0
 
@@ -154,20 +156,20 @@ def test_interpolates_the_subgoal_over_the_step(setup):
 
 
 def test_new_goal_replaces_held_one(setup):
-    cfg, ik, arm = setup
-    arm.send_tcp(_goal(cfg, ik, [1.0, 0, 0, 0, 0, 0]), 0.05)
+    arm_cfg, cfg, ik, arm = setup
+    arm.send_tcp(_goal(arm_cfg, cfg, ik, [1.0, 0, 0, 0, 0, 0]), 0.05)
     time.sleep(0.05)
-    T_goal = _goal(cfg, ik, [0, 1.0, 0, 0, 0, 0])
+    T_goal = _goal(arm_cfg, cfg, ik, [0, 1.0, 0, 0, 0, 0])
     arm.send_tcp(T_goal, 0.05)
     time.sleep(0.5)
     assert np.linalg.norm(ik.fk(arm.driver.q)[:3, 3] - T_goal[:3, 3]) < 1e-4
 
 
 def test_driver_error_kills(setup):
-    cfg, ik, arm = setup
+    arm_cfg, cfg, ik, arm = setup
     arm.driver.fail_after = 20
-    arm.send_tcp(_goal(cfg, ik, [1.0, 0, 0, 0, 0, 0]), 0.05)
+    arm.send_tcp(_goal(arm_cfg, cfg, ik, [1.0, 0, 0, 0, 0, 0]), 0.05)
     time.sleep(0.2)
     assert arm.killed and "controller fault" in arm.kill_reason and arm._thread is None
     with pytest.raises(RuntimeError):
-        arm.send_tcp(_goal(cfg, ik, [0, 0, 0, 0, 0, 0]), 0.05)
+        arm.send_tcp(_goal(arm_cfg, cfg, ik, [0, 0, 0, 0, 0, 0]), 0.05)

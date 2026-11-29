@@ -1,0 +1,26 @@
+# The transport option: carry the grasped block from the end of the grasp to just above the release
+# goal with the gripper closed, along TCP waypoints. Heights are of the block's centre above the
+# goal's. Lengths in metres. The arm-level settings (control, IK, safety) are in ../../config.yaml.
+
+# 1 lift straight up to lift_height_m, 2 turn in place to the goal orientation (the goal's box-
+# symmetric copy closest to the held block), 3 across at that height, 4 down to hover_height_m.
+lift_height_m: 0.06
+hover_height_m: 0.01
+# Limits on the commanded TCP motion per second (one policy step moves at most this / control_hz).
+max_speed_m_s: 0.05
+max_rot_speed_deg_s: 30.0
+# The command moves on to the next waypoint once the measured TCP is this close to the current
+# one. At the last waypoint (hover), transport succeeds when the block is where the release
+# policy starts (the release task's start: within ball_radius of the goal, at least
+# min_height_above_goal above it) and the TCP is within the final tolerances or has settled
+# (moved less than settle_m over settle_s; joint friction can stop it a few mm short).
+via_pos_tol_m: 0.015
+via_rot_tol_deg: 5.0
+final_pos_tol_m: 0.005
+final_rot_tol_deg: 3.0
+settle_s: 0.5
+settle_m: 0.001
+# Failure: not at the hover pose this long after the start, or the block moved this far from where
+# it sat in the gripper at the start (slipped or dropped).
+timeout_s: 30.0
+max_slip_m: 0.02

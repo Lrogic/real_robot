@@ -1,0 +1,23 @@
+# The release option: the MuJoCo release policy, which sets the held block at a goal relative to
+# two supports, opens and backs away. Relative paths are relative to this file. The arm-level
+# settings (control, IK, safety) are in ../../config.yaml.
+
+sim:
+  # The release scene and task the policy was trained on. Read for: the relative placement (the
+  # supports and the goal in the anchor frame, the goal symmetry), release_pos_tol and
+  # release_rot_tol_deg (success), episode_steps, control_hz and the action scales. null reads the
+  # copy the checkpoint's run saved (<run>/params/scene.json, task.json).
+  scene: null
+  task: null
+
+policy:
+  # rsl_rl checkpoint; its run's params/env.yaml must have the release actor terms
+  # (options/release/observations.py RELEASE_TERMS) and the same action and control rate.
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_flat/2026-11-27_12-16-39/model_1300.pt
+  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
+
+success:
+  # After the episode, the option succeeds when the block is within the task's release_pos_tol
+  # and release_rot_tol_deg of the (symmetric) goal, on the first tick whose pose is not
+  # untrusted. If the pose stays untrusted this long, it fails.
+  eval_timeout_s: 2.0

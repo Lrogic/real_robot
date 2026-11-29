@@ -1,0 +1,38 @@
+# The grasp option: the MuJoCo jenga grasp/lift/hold policy. Relative paths are relative to this
+# file. The arm-level settings (control, IK, safety) are in ../../config.yaml.
+
+sim:
+  # The scene and task the policy was trained on. Read for: robot base pose, the action
+  # space (only ee_delta_pose_binary_gripper is supported), the jenga mesh and its training
+  # reset pose (symmetry reference), target_lift_height (goal), control_hz (observation
+  # rate), episode_steps and the action scales (ee_pos_scale, ee_rot_scale).
+  # Each of scene and task: a path is used as given; null reads the copy the checkpoint's run
+  # saved (<run>/params/scene.json, task.json; runs since 2026-11-10), and is an error when
+  # the run has none. The original policy's run predates the copies, so both are set for it:
+  # grasp_wxai.json is the one checked-in task and is that policy's task as written.
+  # Flat block (lying on its broad face), base 8.1 mm above the table: needs both arms' joint
+  # offsets set (docs/arm_joint_offsets.md).
+  scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_flat_wxai_friction_grip_base8mm.json
+  task: ../../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp_table_contact.json
+  # Upright-block policy (joint_friction-no_slip_interpolation):
+  # scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction_grip.json
+  # scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction.json
+  # task: ../../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp.json
+
+policy:
+  # rsl_rl checkpoint (actor weights and observation normalizer). The run's params/env.yaml
+  # and params/agent.yaml are checked against the scene, the task and this file at startup.
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/10HZ-gripper-interpolation-collision-hold-delay/2026-11-11_16-04-26/model_999.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/grasp_jenga_DR_adjusted_gripper_width_with_grav_comp_real_robot_parameters_higher_gain_adjusted_quat/2026-10-28_14-55-03/model_999.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/gripper_modelling-smooth_control-collision-delay-hold/2026-11-10_17-00-53/model_999.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/joint_friction_model-command_delay-goal_time_model/2026-11-11_17-21-17/model_750.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/joint_friction_model-command_delay-no_joint_goal-interpolation-10Hz-no_pose_delay-no_hold_prob-no_table_collision-no_gripper_switch/2026-11-11_18-09-48/model_600.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/joint_friction-no_slip_interpolation/2026-11-19_14-33-28/model_999.pt
+  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/grasp_jenga_flat/2026-11-27_09-58-52/model_999.pt
+
+
+success:
+  # After the episode (the task's episode_steps), the option succeeds when the block is within the
+  # task's lift_threshold of the lift goal, on the first tick whose pose is not untrusted. If the
+  # pose stays untrusted this long, it fails.
+  eval_timeout_s: 2.0

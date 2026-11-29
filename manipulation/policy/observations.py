@@ -1,9 +1,11 @@
-"""Actor observation terms of the grasp task, computed from plain arrays.
+"""Actor observation terms, computed from plain arrays.
 
-Mirrors the actor group of tabletop_sim/tasks/grasp/env_cfg.py::_observations and the
-term functions in tabletop_sim/tasks/grasp/mdp/observations.py. Everything is in the
-robot base frame. No noise or corruption is applied, and is_grasped (critic only) is not
-built. Pure numpy, so the vision env and the simulator env can both import it.
+The terms every skill shares (joints, TCP pose, gripper width, object pose) and the grasp
+task's layout (GRASP_TERMS) mirror the actor group of tabletop_sim/tasks/grasp/env_cfg.py::
+_observations and tabletop_sim/tasks/grasp/mdp/observations.py; relative_pose mirrors the
+release task's relative poses (options/release/observations.py has its layout). Everything
+is in the robot base frame. No noise or corruption is applied, and is_grasped (critic only)
+is not built. Pure numpy, so the vision env and the simulator env can both import it.
 
 Quaternions are (w, x, y, z) with w >= 0, the sign rule of task_state.root_relative_pose.
 """
@@ -14,8 +16,8 @@ from typing import Dict, Optional
 
 import numpy as np
 
-# (name, size) in the order the observation manager concatenates the actor group.
-ACTOR_TERMS = (
+# (name, size) in the order the grasp task's observation manager concatenates the actor group.
+GRASP_TERMS = (
     ("qpos", 8),
     ("qvel", 8),
     ("ee_pose", 7),
@@ -24,7 +26,13 @@ ACTOR_TERMS = (
     ("tcp_to_obj_pos", 3),
     ("obj_to_goal_pos", 3),
 )
-ACTOR_DIM = sum(size for _, size in ACTOR_TERMS)
+
+
+def layout_dim(layout) -> int:
+    return sum(size for _, size in layout)
+
+
+GRASP_DIM = layout_dim(GRASP_TERMS)
 
 
 # ----- rotations ---------------------------------------------------------------------
@@ -130,6 +138,13 @@ def obj_to_goal_pos(obj_pos, goal_pos) -> np.ndarray:
     return np.asarray(goal_pos, dtype=np.float64).reshape(3) - np.asarray(obj_pos, dtype=np.float64).reshape(3)
 
 
+def relative_pose(T_from, T_to) -> np.ndarray:
+    """[p_to - p_from, quat(R_to R_from^T)] (w >= 0), both in base axes: the release task's
+    relative_pose_b (position difference and q_to * q_from^-1)."""
+    T_from, T_to = np.asarray(T_from, dtype=np.float64), np.asarray(T_to, dtype=np.float64)
+    return np.concatenate([T_to[:3, 3] - T_from[:3, 3], quat_wxyz_from_matrix(T_to[:3, :3] @ T_from[:3, :3].T)])
+
+
 def actor_terms(*, arm_q=None, arm_qd=None, carriage_q=None, carriage_qd=None, T_base_tcp=None,
                 T_base_obj=None, goal_pos=None, gripper_open: float, gripper_closed: float
                 ) -> Dict[str, np.ndarray]:
@@ -153,10 +168,10 @@ def actor_terms(*, arm_q=None, arm_qd=None, carriage_q=None, carriage_qd=None, T
     return terms
 
 
-def build_actor_obs(terms: Dict[str, np.ndarray], dtype=np.float32) -> Optional[np.ndarray]:
-    """The full actor vector in ACTOR_TERMS order, or None if any term is missing."""
+def build_actor_obs(terms: Dict[str, np.ndarray], layout=GRASP_TERMS, dtype=np.float32) -> Optional[np.ndarray]:
+    """The full actor vector in the layout's order, or None if any term is missing."""
     parts = []
-    for name, size in ACTOR_TERMS:
+    for name, size in layout:
         if name not in terms:
             return None
         value = np.asarray(terms[name], dtype=np.float64).reshape(-1)

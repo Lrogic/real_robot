@@ -7,7 +7,8 @@
 #   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked   # reuse an existing run
 #   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --fp-mode batched
 #   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --manipulation basic [--manipulation-dry-run]
-#   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation policy [--manipulation-logging] [--manipulation-dry-run] [--policy-control shadow|step|slow|full]
+#   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation grasp [--manipulation-logging] [--manipulation-dry-run] [--policy-control shadow|step|slow|full]
+#   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation sequence [--pick-goal] [--sequence-safe] [--manipulation-logging] [--policy-control ...]
 #   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --log-variation
 #   ./run.sh --setup-track --save-path foundationpose_runs/run1 --camera parked --recovery [--sam-model sam2-small]
 #   ./run.sh --track       --save-path foundationpose_runs/run1 --camera parked --recovery [--sam-fps 2 --iou-threshold 0.4 --failure-limit 3]
@@ -27,11 +28,15 @@
 # --fp-mode batched refines every object in one network pass per iteration;
 # --fp-mode batched-render also renders every object's crop in one call.
 # --manipulation basic adds the click-to-follow arm test (manipulation/basic_manipulation).
-# --manipulation policy runs the sim policy on the arm and the tracked object (manipulation/policy):
-# s moves to the ready pose and arms an episode (or stops), r sends commands, n steps (step mode),
+# --manipulation grasp runs the sim grasp policy on the arm and the tracked block (manipulation/policy);
+# --manipulation sequence runs grasp, then IK transport to above the release goal, then the release
+# policy, each starting when the previous succeeds (--sequence-safe: on the r key). --pick-goal: put the
+# block at the release goal, click it, move it back and press Enter (save-path/release_goal.json, read
+# back without it).
+# s moves to the ready pose and arms the sequence (or stops), r sends commands, n steps (step mode),
 # k kills to gravity compensation. --policy-control overrides the config's control.mode (shadow
 # never commands the arm). --manipulation-logging writes save-path/policy_log.jsonl.
-# --sim-mirror (with --manipulation policy) replays the measured joints and tracked poses in MuJoCo,
+# --sim-mirror (with --manipulation grasp | sequence) replays the measured joints and tracked poses in MuJoCo,
 # rendered from the camera's pose and intrinsics beside the camera view (and in --save-video).
 # --log-variation keeps every tracked pose and, when the window closes or
 # --num-seconds expires, writes save-path/pose_variation.txt (mean, std,

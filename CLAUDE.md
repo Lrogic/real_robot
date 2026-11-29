@@ -14,7 +14,7 @@ The repo lives at `/home/luka/research/real_robot`. Code reaches sibling directo
 - `assets/meshes/` holds the object meshes. They are used by the setup stage's `--meshes-dir` and by the jenga scene JSON's `asset_path`.
 - `trossen_arm/` is the driver source (Python package `trossen_arm`).
 - HF SAM weights load offline from `/bigdata/luka/models/hf`.
-- `sim/mujoco/logs/rsl_rl/` (git-ignored) holds the training runs. `manipulation/policy/jenga/config.yaml` points at a checkpoint there.
+- `sim/mujoco/logs/rsl_rl/` (git-ignored) holds the training runs. `manipulation/policy/options/grasp/config.yaml` and `options/release/config.yaml` point at checkpoints there.
 
 ## Conda environments
 
@@ -56,11 +56,13 @@ Each script parses its own flags first. The remaining flags go to mjlab's `Train
 cd vision
 ./run.sh --setup-track --save-path foundationpose_runs/run1 --camera parked --recovery   # mask objects on one frame, then track live
 ./run.sh --setup-track --save-path foundationpose_runs/run1 --camera move --recovery     # guide the camera arm by hand first
-./run.sh --track --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation policy \
+./run.sh --track --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation grasp \
     --policy-control shadow [--manipulation-logging]
+./run.sh --track --save-path foundationpose_runs/run1 --camera parked --recovery --manipulation sequence \
+    --pick-goal [--sequence-safe] --policy-control shadow [--manipulation-logging]
 ```
 
-`run.sh` activates the env, sets `PYTHONPATH=real_robot:real_robot/vision`, and forwards every flag to `pipeline.run_stages`, which runs the setup and/or track stage in one process. Its header comment is the flag reference. `--camera` is required and runs before anything else (`pipeline/robot_arm/camera_arm.py`). The follower is then held in position mode until the process exits. `parked` moves it to the parked calibration's joints. `move` puts it in gravity compensation with a live camera window; Enter or space locks it, and `T_base_camera = T_base_fbase @ F @ T_fee_camera` comes from the two-arm calibration. At exit, `move` returns the follower to the parked joints before it goes idle. `pipeline/camera_arm.yaml` points at both calibration files. Since 2026-11-26 those are the `*_joint_offsets_both_arms` re-solves, valid only while both arms' driver `position_offset` is set (`python -m calibration.joint_offsets`, `docs/arm_joint_offsets.md`); the previous entries are commented out beside them. The run folder's `camera_pose.json` records the mode and `T_base_camera`; `--track` must use the same mode, and `move` drives the follower back to the setup's joints. The manipulation sessions take `T_base_camera` from this pose. `--manipulation policy` requires `--recovery`, because pose trust comes from the SAM verdicts. Every invocation also copies what it ran with into `<run>/configs/<time>_<stage>/` (`pipeline/run_configs.py`): the command line and resolved options, git commit and diff, the camera arm and calibration files, the recovery config and, for `--manipulation`, its config, the resolved scene and task, and the policy checkpoint with its `params/`. Run folders (`vision/foundationpose_runs/`) are git-ignored. Their layout is in `pipeline/run_folder.py`. With `--manipulation-logging`, the run folder also gets `policy_log.jsonl`, which `sim2real/experiments/smooth_control_test` analyzes.
+`run.sh` activates the env, sets `PYTHONPATH=real_robot:real_robot/vision`, and forwards every flag to `pipeline.run_stages`, which runs the setup and/or track stage in one process. Its header comment is the flag reference. `--camera` is required and runs before anything else (`pipeline/robot_arm/camera_arm.py`). The follower is then held in position mode until the process exits. `parked` moves it to the parked calibration's joints. `move` puts it in gravity compensation with a live camera window; Enter or space locks it, and `T_base_camera = T_base_fbase @ F @ T_fee_camera` comes from the two-arm calibration. At exit, `move` returns the follower to the parked joints before it goes idle. `pipeline/camera_arm.yaml` points at both calibration files. Since 2026-11-26 those are the `*_joint_offsets_both_arms` re-solves, valid only while both arms' driver `position_offset` is set (`python -m calibration.joint_offsets`, `docs/arm_joint_offsets.md`); the previous entries are commented out beside them. The run folder's `camera_pose.json` records the mode and `T_base_camera`; `--track` must use the same mode, and `move` drives the follower back to the setup's joints. The manipulation sessions take `T_base_camera` from this pose. `--manipulation grasp` and `sequence` require `--recovery`, because pose trust comes from the SAM verdicts. Every invocation also copies what it ran with into `<run>/configs/<time>_<stage>/` (`pipeline/run_configs.py`): the command line and resolved options, git commit and diff, the camera arm and calibration files, the recovery config and, for `--manipulation`, its config and, for grasp and sequence, each option's config, resolved scene and task, and policy checkpoint with its `params/`. Run folders (`vision/foundationpose_runs/`) are git-ignored. Their layout is in `pipeline/run_folder.py`. With `--manipulation-logging`, the run folder also gets `policy_log.jsonl`, which `sim2real/experiments/smooth_control_test` analyzes.
 
 ### Calibration (`vision/calibration/run.sh`)
 
@@ -72,7 +74,8 @@ This is a ChArUco eye-to-hand calibration of the D405 against the manipulator ba
 # manipulation/policy: pytest. The tests add real_robot/ to sys.path themselves.
 cd /home/luka/research && /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests
 #   test_ik_arm.py skips without trossen_arm (use wxai_mjlab_hw). test_obs_parity.py needs CUDA.
-#   test_actor.py skips if the checkpoint in jenga/config.yaml is missing.
+#   test_actor.py skips if the checkpoint in options/grasp/config.yaml is missing; test_release_obs.py's checkpoint
+#   test likewise for options/release/config.yaml. test_options.py covers the goal, transport and the sequence.
 
 # vision: unittest, since the vision env has no pytest. Run from vision/.
 cd vision && /opt/conda-envs/vision/bin/python -m unittest tests.test_recovery tests.test_tracking_loop -v
@@ -96,11 +99,16 @@ Everything runs in one process: `pipeline.run_stages` (camera arm setup, then se
 4. Optionally, SAM recovery (`pipeline/recovery/`) runs at `sam_fps`. It compares each SAM mask with the FP mesh silhouette and re-registers an object after `failure_limit` consecutive mismatches. Both block the loop (SAM about 60 ms, re-registration about 550 ms).
 5. The other manipulation hooks (`pipeline/robot_arm/manipulation_hooks.py`: `on_mouse`, `after_recovery`, `on_key`, `draw`, `close`) plug in `manipulation/basic_manipulation` (click-to-follow test) or `manipulation/policy`. The policy's `after_recovery` takes the frame's SAM verdict into the pose trust that the next tick uses.
 
-`manipulation/policy/session.py` runs the policy at the training control rate (20 Hz). Each tick goes through these modules:
+`manipulation/policy/session.py` runs a sequence of options at the training control rate (20 Hz), one at a time (`options/sequence.py`). `--manipulation grasp` runs `[grasp]`; `--manipulation sequence` runs `[grasp, transport, release]`. Each option (`options/base.py`) has a start condition, runs, and ends with success or failure:
+- **grasp** (`options/grasp/`): the grasp policy. It succeeds when the block is within the task's `lift_threshold` of the lift goal after `episode_steps`.
+- **transport** (`options/transport/`): IK waypoints with the gripper closed (lift, turn to the goal's box-symmetric copy closest to the held block, across, down to `hover_height_m` above the goal).
+- **release** (`options/release/`): the release policy. It succeeds when the block is within `release_pos_tol`/`release_rot_tol_deg` of the goal.
+
+Episodes count sent steps, and the check after an episode waits for a not-untrusted pose. Normally the next option starts on its own; with `--sequence-safe` the controller waits in `await_next` until `r`. A failure, or the last success, stops the arm at its measured pose (`holding`). The release goal is demonstrated with `--pick-goal` (`options/goal.py`): put the block at the goal and click it, so its tracked pose is saved to `<run>/release_goal.json`; then move it back and press Enter before arming. Later runs read that file. `policy/config.yaml` holds the arm-level settings (robot, embodiment, control, `sim_ik`, safety, the tracked block, the option config paths); each option has its own `config.yaml`. Each tick goes through these modules:
 
 - `trust.py`: pose trust from the SAM verdicts.
-- `jenga/observation_manager.py`: episode lifecycle, the box-symmetry choice against the training reset orientation, and the lift goal.
-- `observations.py`, then `actor.py` (the rsl_rl MLP and normalizer, evaluated in numpy).
+- `object_pose.py`: the box-symmetry choice, against the training reset orientation when the grasp starts and the last trusted pose after that. It is shared across options.
+- The active option. A policy option builds its own observation (`observations.py` for the shared terms and grasp's `GRASP_TERMS`, `options/release/observations.py` for `RELEASE_TERMS`), then runs `actor.py` (the rsl_rl MLP and normalizer, evaluated in numpy, checked against the option's layout).
 - `actions.py`: the absolute TCP goal.
 - `controller.py`: the state machine and command gate (shadow/step/slow/full, holds on stale frames or untrusted poses).
 - The arm. `control.ik_solver` picks how the goal reaches it:
@@ -116,12 +124,13 @@ The deployment re-implements the trained env's interface in plain numpy/mujoco i
 | Real side (`manipulation/policy/`) | Mirrors (`sim/mujoco/src/tabletop_sim/`) | Checked by |
 |---|---|---|
 | `observations.py` | Actor group of `tasks/grasp/env_cfg.py::_observations` and `mdp/observations.py` | `test_obs_parity.py` |
+| `options/release/observations.py` | Actor group of `tasks/release/env_cfg.py::_observations` (relative poses, box-symmetric goal of `mdp/placement.py`) | `test_release_obs.py` |
 | `actions.py` | `ClippedDifferentialIKAction` (relative mode) and binary `GripperAction` in `mdp/actions.py` | `test_actions.py` |
 | `ik.py` | mjlab `DifferentialIKAction.apply_actions`: one damped least-squares solve per 2 ms substep, 25 per policy step. Also the interpolated subgoal of `ClippedDifferentialIKAction` (`interpolate_goal`) | `test_ik_parity.py` |
 | `actor.py` | rsl_rl `MLPModel`. It refuses to load if the run's `params/env.yaml`/`agent.yaml` disagree with the deployment. | `test_actor.py` |
-| `jenga/config.yaml` `embodiment`/`sim_ik` | `EmbodimentCfg`/`IkDefaults` of `trossen_wxai_base_real` | `test_obs_parity.py`, `test_ik_parity.py` |
+| `config.yaml` `embodiment`/`sim_ik` | `EmbodimentCfg`/`IkDefaults` of `trossen_wxai_base_real` | `test_obs_parity.py`, `test_ik_parity.py` |
 
-A change to sim observations, actions, action scales, control rate, embodiment or IK settings needs the matching change on the real side, and the parity tests rerun in `wxai_mjlab`. `jenga/config.py` derives control_hz, action scales, lift height and reset pose from the same scene and task JSONs the policy was trained on. `sim.scene` and `sim.task` in `jenga/config.yaml` are each either a path or null; null reads the copy the checkpoint's run saved (`params/scene.json`, `params/task.json`) and fails at load when the run has none (`tests/test_config_sources.py`).
+A change to sim observations, actions, action scales, control rate, embodiment or IK settings needs the matching change on the real side, and the parity tests rerun in `wxai_mjlab`. `config.py` (`SkillConfig`) and each skill's config (`options/grasp/config.py`, `options/release/config.py`) derive control_hz, action scales, episode length, lift height, reset pose and the release placement from the same scene and task JSONs the policy was trained on. Skills must share the embodiment, base pose and control rate. `sim.scene` and `sim.task` in a skill's `config.yaml` are each either a path or null; null reads the copy the checkpoint's run saved (`params/scene.json`, `params/task.json`) and fails at load when the run has none (`tests/test_config_sources.py`).
 
 ### Simulation package (`sim/mujoco/src/tabletop_sim`)
 
@@ -156,4 +165,4 @@ These are standalone scripts. Each docstring says which env to launch from. `joi
 - `sim/mujoco` uses 2-space indentation (mjlab style). Everything else uses 4 spaces.
 - Relative paths inside YAML configs resolve against the YAML file's own directory.
 - The manipulator is at `192.168.1.2` and the follower (camera) arm at `192.168.1.3` (`vision/calibration/config.yaml`).
-- Hardware experiments are dry runs unless `--execute` is passed. The policy session starts in gravity compensation and moves only on the `s`/`r` keys. But `jenga/config.yaml` sets `control.mode: full`, so pass `--policy-control shadow` or `--manipulation-dry-run` to never command the arm. Run anything that commands an arm only when the user asks for it and is at the arm.
+- Hardware experiments are dry runs unless `--execute` is passed. The policy session starts in gravity compensation and moves only on the `s`/`r` keys. But `policy/config.yaml` sets `control.mode: full`, so pass `--policy-control shadow` or `--manipulation-dry-run` to never command the arm. Run anything that commands an arm only when the user asks for it and is at the arm.

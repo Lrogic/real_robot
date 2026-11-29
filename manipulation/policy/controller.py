@@ -3,14 +3,17 @@ the arm calls each transition asks for.
 
   gravity          startup; arm and gripper in gravity compensation, never commanded
   moving_to_ready  episode key: position mode, joint move to the training ready pose
-  await_go         at the ready pose, episode armed / active; ready key starts commands
+  await_go         at the ready pose, sequence armed / an option active; ready key starts commands
   running          one command per policy tick (shadow: computed and logged, not sent)
+  await_next       --sequence-safe: an option succeeded and the next waits for the ready key;
+                   nothing is sent, so the arm holds the last goal
   hold_stale       frame too old at the tick; resumes on its own
   hold_tracking    object pose untrusted (any SAM verdict other than a match, re-registration),
                    no observation or action, target outside the workspace, or a driver error;
                    resumes on the ready key once the pose is trusted again
-  holding          episode key while commanding: stopped at the measured pose, episode ended;
-                   the episode key moves to the ready pose again
+  holding          the sequence ended (finish(): last option succeeded, or one failed) or the
+                   episode key while commanding: stopped at the measured pose; the episode key
+                   moves to the ready pose again
   killed           kill key: gravity compensation until restart
 
 In shadow mode the arm is never moved: the episode key arms the episode directly and stopping
@@ -26,8 +29,9 @@ from .trust import Trust
 
 GRAVITY, MOVING, AWAIT_GO, RUNNING = "gravity", "moving_to_ready", "await_go", "running"
 HOLD_STALE, HOLD_TRACKING, HOLDING, KILLED = "hold_stale", "hold_tracking", "holding", "killed"
+AWAIT_NEXT = "await_next"
 CONTROL_STATES = (RUNNING, HOLD_STALE, HOLD_TRACKING)
-EPISODE_STATES = (MOVING, AWAIT_GO, *CONTROL_STATES)
+EPISODE_STATES = (MOVING, AWAIT_GO, AWAIT_NEXT, *CONTROL_STATES)
 
 # press_episode() results
 DO_READY, DO_ARM, DO_STOP, DO_NOTHING = "ready", "arm", "stop", "nothing"
@@ -64,9 +68,10 @@ class Controller:
     events: List[dict] = field(default_factory=list)
 
     @classmethod
-    def from_config(cls, cfg) -> "Controller":
+    def from_config(cls, cfg, control_hz: float) -> "Controller":
+        """cfg: the ArmConfig; control_hz: the skills' training control rate."""
         c = cfg.control
-        return cls(mode=c.mode, control_period_s=cfg.control_period_s, slow_time_dilation=c.slow_time_dilation,
+        return cls(mode=c.mode, control_period_s=1.0 / control_hz, slow_time_dilation=c.slow_time_dilation,
                    step_goal_time_s=c.step_goal_time_s, max_frame_age_s=c.max_frame_age_s,
                    keys={"episode": cfg.episode_key, **c.keys()},
                    driver_goal_time_s=c.driver_goal_time_s)
@@ -116,10 +121,10 @@ class Controller:
 
     def press_go(self, episode_active: bool, trust: Trust) -> Optional[str]:
         """Start or resume commands; returns why not instead."""
-        if self.state not in (AWAIT_GO, HOLD_TRACKING):
+        if self.state not in (AWAIT_GO, HOLD_TRACKING, AWAIT_NEXT):
             return f"'{self.keys['ready']}' does nothing while {self.state}"
         if not episode_active:
-            return "waiting for a trusted object pose to start the episode"
+            return "waiting for a trusted object pose to start the option"
         if trust is Trust.UNTRUSTED:
             return "object pose untrusted: wait for a SAM match"
         self.step_pending = False
@@ -133,6 +138,17 @@ class Controller:
             return f"'{self.keys['step']}' needs running (now {self.state})"
         self.step_pending = True
         return None
+
+    def option_done(self, done: str, next_name: str, wait: bool) -> None:
+        """An option succeeded and next_name follows. wait (--sequence-safe): hold until the
+        ready key; otherwise keep the state, and the next option starts on its own."""
+        if wait and self.state in (AWAIT_GO, *CONTROL_STATES):
+            self._set(AWAIT_NEXT, f"{done} succeeded: '{self.keys['ready']}' starts {next_name}")
+
+    def finish(self, reason: str) -> None:
+        """The sequence ended: stop commanding (the session stops the arm at its measured pose)."""
+        if self.state in EPISODE_STATES:
+            self._set(GRAVITY if self.shadow else HOLDING, reason)
 
     def kill(self, reason: str) -> None:
         if self.state != KILLED:

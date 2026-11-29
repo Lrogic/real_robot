@@ -14,15 +14,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from manipulation.policy.actor import ACTION_DIM, PolicyActor, check_run, load_run_yaml  # noqa: E402
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
-from manipulation.policy.observations import ACTOR_DIM  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
+from manipulation.policy.observations import GRASP_DIM as ACTOR_DIM  # noqa: E402
 
 torch = pytest.importorskip("torch")
 
 
 @pytest.fixture(scope="module")
-def cfg() -> JengaPolicyConfig:
-    cfg = JengaPolicyConfig.load()
+def cfg() -> GraspConfig:
+    cfg = GraspConfig.load(ArmConfig.load())
     if cfg.checkpoint is None or not cfg.checkpoint.is_file():
         pytest.skip(f"policy checkpoint {cfg.checkpoint} not found")
     return cfg

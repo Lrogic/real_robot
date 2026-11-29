@@ -1,0 +1,81 @@
+"""The release observation and success check reproduce the release task's relative poses and
+box-symmetric goal (tabletop_sim.tasks.release.mdp.placement), and the configured release
+checkpoint matches its layout.
+
+  /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests/test_release_obs.py
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from manipulation.policy import observations as obs  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.object_pose import ObjectPose  # noqa: E402
+from manipulation.policy.options.release.observations import (  # noqa: E402
+    RELEASE_TERMS, build_release_obs, closest_goal, release_terms)
+
+torch = pytest.importorskip("torch")
+
+
+def _random_T(rng):
+    q = rng.normal(size=4)
+    q /= np.linalg.norm(q)
+    return obs.make_T(obs.quat_wxyz_to_matrix(q), rng.uniform(-0.3, 0.3, size=3))
+
+
+def _quat(T):
+    return torch.tensor(obs.quat_wxyz_from_matrix(T[:3, :3]), dtype=torch.float64)[None]
+
+
+def test_relative_pose_and_closest_goal_match_the_sim():
+    placement = pytest.importorskip("tabletop_sim.tasks.release.mdp.placement")
+    from mjlab.utils.lab_api.math import quat_unique
+
+    rng = np.random.default_rng(0)
+    pose = ObjectPose(np.zeros(3), np.eye(3))
+    for _ in range(200):
+        T_from, T_to = _random_T(rng), _random_T(rng)
+        ours = obs.relative_pose(T_from, T_to)
+        q = quat_unique(placement.relative_rotation(_quat(T_to), _quat(T_from)))[0].numpy()
+        assert np.allclose(ours[:3], T_to[:3, 3] - T_from[:3, 3])
+        assert np.allclose(ours[3:], q, atol=1e-9) or np.allclose(ours[3:], -q, atol=1e-9)  # w = 0: either sign
+
+        sim = placement.closest_symmetric_quat(_quat(T_to).float(), _quat(T_from).float(), "box")[0].double()
+        mine = _quat(closest_goal(T_to, T_from, pose))[0]
+        assert min(float(torch.abs(sim - mine).max()), float(torch.abs(sim + mine).max())) < 1e-5
+
+
+def test_release_vector_layout():
+    pose = ObjectPose(np.zeros(3), np.eye(3))
+    T_tcp = obs.make_T(np.eye(3), [0.25, 0.0, 0.17])
+    T_obj = obs.make_T(np.eye(3), [0.26, 0.01, 0.13])
+    T_goal = obs.make_T(obs.quat_wxyz_to_matrix([0, 0, 0, 1]), [0.27, 0.0, 0.08])  # flip_z of the block
+    terms = release_terms(arm_q=np.zeros(6), arm_qd=np.zeros(6), gripper_q=0.01, gripper_qd=0.0, T_base_tcp=T_tcp,
+                          T_base_obj=T_obj, T_base_goal=T_goal, pose=pose, gripper_open=0.04, gripper_closed=0.0)
+    vec = build_release_obs(terms, dtype=np.float64)
+    assert vec.shape == (obs.layout_dim(RELEASE_TERMS),) == (45,)
+    assert np.allclose(vec[31:38], [0.01, 0.01, -0.04, 1, 0, 0, 0])
+    # The symmetric goal closest to the block is the block's own orientation here.
+    assert np.allclose(vec[38:45], [0.01, -0.01, -0.05, 1, 0, 0, 0])
+    del terms["obj_to_goal_pose"]
+    assert build_release_obs(terms) is None
+
+
+def test_release_checkpoint_matches_the_layout():
+    from manipulation.policy.actor import PolicyActor
+    from manipulation.policy.options.release.config import ReleaseConfig
+    from manipulation.policy.options.grasp.config import GraspConfig
+
+    arm = ArmConfig.load()
+    cfg = ReleaseConfig.load(arm)
+    if cfg.checkpoint is None or not cfg.checkpoint.is_file():
+        pytest.skip(f"release checkpoint {cfg.checkpoint} not found")
+    cfg.check_matches(GraspConfig.load(arm))
+    actor = PolicyActor.load(cfg.checkpoint, cfg, RELEASE_TERMS)
+    assert actor.obs_mean.shape == (45,)
+    assert np.isfinite(actor(actor.obs_mean)).all()

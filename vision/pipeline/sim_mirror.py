@@ -36,7 +36,7 @@ def _texture(mesh_path: Path):
 
 class SimMirror:
     def __init__(self, session, objects, colors, T_base_camera, K, width, height):
-        """session: the --manipulation policy session (its .arm, and .cfg for the ready pose); objects: the tracked
+        """session: the --manipulation grasp | sequence session (its .arm, and .cfg for the ready pose); objects: the tracked
         SavedObjects with meshes, in tracker order; colors: their RGB draw colors."""
         self.arm, self.X = session.arm, T_base_camera
         spec = mujoco.MjSpec.from_file(str(ROBOT_XML))

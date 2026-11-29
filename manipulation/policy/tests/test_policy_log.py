@@ -79,9 +79,9 @@ def test_summary_is_json_serializable(tmp_path):
 
 
 def test_config_defaults():
-    from manipulation.policy.jenga.config import JengaPolicyConfig, LoggingConfig
+    from manipulation.policy.config import ArmConfig, LoggingConfig
 
-    assert JengaPolicyConfig.load().logging.summary_fields == DEFAULT_SUMMARY_FIELDS
+    assert ArmConfig.load().logging.summary_fields == DEFAULT_SUMMARY_FIELDS
     assert LoggingConfig.from_raw({}).summary_fields == DEFAULT_SUMMARY_FIELDS
     assert LoggingConfig.from_raw({"summary_fields": []}).summary_fields == ()
     with pytest.raises(ValueError):

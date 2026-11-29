@@ -22,7 +22,11 @@ for path in (VISION_DIR, VISION_DIR.parent):
         sys.path.insert(0, str(path))
 
 from manipulation.policy.arm import DryRunPolicyArm  # noqa: E402
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.controller import Controller  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
+from manipulation.policy.options.grasp.option import GraspOption  # noqa: E402
+from manipulation.policy.options.sequence import OptionSequence  # noqa: E402
 from manipulation.policy.policy_log import PolicyLog  # noqa: E402
 from manipulation.policy.session import PolicySession  # noqa: E402
 from pipeline.recovery.recovery_state import ObjectRecoveryState, Verdict  # noqa: E402
@@ -34,9 +38,12 @@ class TrustOrderTests(unittest.TestCase):
         self.log_path = Path(self.directory.name) / "policy_log.jsonl"
         self.state = ObjectRecoveryState(name="obj1", sam_id=1, iou_threshold=0.4, failure_limit=3)
         recovery = SimpleNamespace(disabled_reason=None, states=[self.state])
-        cfg = JengaPolicyConfig.load().with_mode("shadow")
-        self.session = PolicySession(cfg, np.eye(4), DryRunPolicyArm(), SimpleNamespace(info={}), recovery,
-                                     PolicyLog(self.log_path), Path(self.directory.name), stats_every_s=1e9)
+        cfg = ArmConfig.load().with_mode("shadow")
+        grasp = GraspConfig.load(cfg)
+        sequence = OptionSequence([GraspOption(grasp, SimpleNamespace(info={}), 1.0)])
+        self.session = PolicySession(cfg, Controller.from_config(cfg, grasp.control_hz), grasp, sequence, np.eye(4),
+                                     DryRunPolicyArm(), recovery, PolicyLog(self.log_path), Path(self.directory.name),
+                                     stats_every_s=1e9)
         # The object is resolved from a run folder in the real loop.
         self.session._index, self.session._rec_index, self.session._object_name = 0, 0, "obj1"
         self.tracker = SimpleNamespace(objects=[SimpleNamespace(center_pose=np.eye(4), to_origin=np.eye(4))])
@@ -71,9 +78,9 @@ class TrustOrderTests(unittest.TestCase):
 
     def test_update_takes_the_verified_frames_pose(self):
         self._frame(10, Verdict.MATCH)
-        self.assertEqual(self.session.manager.last_trusted_frame, 10)
+        self.assertEqual(self.session.pose.last_trusted_frame, 10)
         self._frame(11)
-        self.assertEqual(self.session.manager.last_trusted_frame, 10)
+        self.assertEqual(self.session.pose.last_trusted_frame, 10)
 
     def test_reregistration_makes_the_next_tick_untrusted(self):
         self._frame(10, Verdict.MATCH)

@@ -1,30 +1,48 @@
-"""Load jenga/config.yaml and derive the training quantities from the sim scene and task JSONs."""
+"""Load policy/config.yaml (the arm-level settings every option shares) and the common part of a
+trained skill's config (its scene, task and checkpoint), which options/grasp and options/release
+extend."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import yaml
 
-from ..ik import IkParams
-from ..observations import make_T, quat_wxyz_to_matrix
-from ..policy_log import DEFAULT_SUMMARY_FIELDS
+from .ik import IkParams
+from .observations import make_T
+from .policy_log import DEFAULT_SUMMARY_FIELDS
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.yaml"
 ACTION_SPACE = "ee_delta_pose_binary_gripper"
 CONTROL_MODES = ("shadow", "step", "slow", "full")
 IK_SOLVERS = ("driver", "sim")
+OPTION_NAMES = ("grasp", "transport", "release")
 
 
-def _path(base: Path, value) -> Optional[Path]:
+def resolve_path(base: Path, value) -> Optional[Path]:
     if value is None:
         return None
     p = Path(value).expanduser()
     return p if p.is_absolute() else (base / p).resolve()
+
+
+def jsonable(value):
+    """Dataclasses, arrays and paths as JSON-friendly values (for describe())."""
+    if is_dataclass(value):
+        return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, dict):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, Path):
+        return str(value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -105,7 +123,7 @@ class SimIkConfig:
     @classmethod
     def from_raw(cls, raw: dict, base: Path) -> "SimIkConfig":
         c = cls(
-            model=_path(base, raw["model"]),
+            model=resolve_path(base, raw["model"]),
             site=str(raw.get("site", "ee_site")),
             inner_hz=float(raw.get("inner_hz", 500.0)),
             goal_time_s=float(raw.get("goal_time_s", 0.0)),
@@ -129,10 +147,93 @@ class LoggingConfig:
 
     @classmethod
     def from_raw(cls, raw: dict) -> "LoggingConfig":
-        fields = raw.get("summary_fields", DEFAULT_SUMMARY_FIELDS)
-        if not isinstance(fields, (list, tuple)) or not all(isinstance(f, str) for f in fields):
-            raise ValueError(f"logging.summary_fields must be a list of tick field names, got {fields!r}")
-        return cls(summary_fields=tuple(fields))
+        fields_ = raw.get("summary_fields", DEFAULT_SUMMARY_FIELDS)
+        if not isinstance(fields_, (list, tuple)) or not all(isinstance(f, str) for f in fields_):
+            raise ValueError(f"logging.summary_fields must be a list of tick field names, got {fields_!r}")
+        return cls(summary_fields=tuple(fields_))
+
+
+@dataclass(frozen=True)
+class ArmConfig:
+    """policy/config.yaml: one arm, one IK and one tracked block, shared by every option."""
+    path: Path
+    robot: dict
+    gripper_open: float
+    gripper_closed: float
+    ready_joint_pos: np.ndarray   # arm joints of EmbodimentCfg.ready_joint_pos, rad
+    ready_gripper: float          # its carriage position, m
+    tracked_name: Optional[str]
+    box_center: np.ndarray
+    episode_key: str
+    control: ControlConfig
+    sim_ik: SimIkConfig
+    workspace_min: np.ndarray     # commanded TCP position box, base frame
+    workspace_max: np.ndarray
+    options: Dict[str, Path]      # option name -> its config.yaml
+    goal_file: str = "release_goal.json"
+    logging: LoggingConfig = LoggingConfig()
+
+    def with_mode(self, mode: Optional[str]) -> "ArmConfig":
+        if mode is None:
+            return self
+        control = replace(self.control, mode=mode)
+        control.validate()
+        return replace(self, control=control)
+
+    @classmethod
+    def load(cls, path: Optional[Path] = None) -> "ArmConfig":
+        path = Path(path or DEFAULT_CONFIG).resolve()
+        raw = yaml.safe_load(path.read_text())
+        base = path.parent
+        emb = raw["embodiment"]
+        ready = np.asarray(emb["ready_joint_pos"], dtype=np.float64)
+        if ready.shape != (6,):
+            raise ValueError("embodiment.ready_joint_pos must have 6 arm joint values")
+        safety = raw.get("safety", {})
+        workspace_min = np.asarray(safety["workspace_min"], dtype=np.float64)
+        workspace_max = np.asarray(safety["workspace_max"], dtype=np.float64)
+        if workspace_min.shape != (3,) or workspace_max.shape != (3,) or np.any(workspace_min >= workspace_max):
+            raise ValueError("safety.workspace_min / workspace_max must be 3 values each, min < max")
+        control = ControlConfig.from_raw(raw.get("control") or {})
+        sim_ik = SimIkConfig.from_raw(raw["sim_ik"], base)
+        if sim_ik.interpolate_goal and control.ik_solver != "sim":
+            raise ValueError("sim_ik.interpolate_goal needs control.ik_solver: sim (the driver interpolates "
+                             "its own Cartesian goals over the goal time)")
+        episode_key = str(raw.get("episode", {}).get("key", "s"))
+        keys = [episode_key, *control.keys().values()]
+        if len(set(keys)) != len(keys) or any(len(k) != 1 or k == "q" for k in keys):
+            raise ValueError(f"episode and control keys must be distinct single characters other than q: {keys}")
+        obj = raw.get("object") or {}
+        if obj.get("symmetry", "box") != "box":
+            raise ValueError("object.symmetry: only 'box' is implemented")
+        options = {name: resolve_path(base, p) for name, p in (raw.get("options") or {}).items()}
+        unknown = set(options) - set(OPTION_NAMES)
+        if unknown or "grasp" not in options:
+            raise ValueError(f"options must name a config for grasp (and transport, release); got {sorted(options)}")
+        return cls(
+            path=path,
+            robot={k: v for k, v in (raw.get("robot") or {}).items() if v},
+            gripper_open=float(emb["gripper_open"]),
+            gripper_closed=float(emb["gripper_closed"]),
+            ready_joint_pos=ready,
+            ready_gripper=float(emb["ready_gripper"]),
+            tracked_name=obj.get("tracked_name"),
+            box_center=np.asarray(obj.get("box_center", [0, 0, 0]), dtype=np.float64),
+            episode_key=episode_key,
+            control=control,
+            sim_ik=sim_ik,
+            workspace_min=workspace_min,
+            workspace_max=workspace_max,
+            options=options,
+            goal_file=str(raw.get("release_goal", {}).get("file", "release_goal.json")),
+            logging=LoggingConfig.from_raw(raw.get("logging") or {}),
+        )
+
+    def describe(self) -> dict:
+        return jsonable(self)
+
+
+# ----- the common part of a trained skill's config ------------------------------------
 
 
 def _saved_with_checkpoint(checkpoint: Optional[Path], kind: str) -> Path:
@@ -157,147 +258,75 @@ def _original_scene_dir(saved_scene: Path) -> Path:
 
 
 @dataclass(frozen=True)
-class JengaPolicyConfig:
+class SkillConfig:
+    """What every trained skill brings: its scene, task and checkpoint, and the quantities the
+    actor check (actor.check_run) and the action (actions.ee_delta_target) need."""
     path: Path
     scene_path: Path
     task_path: Path
+    scene_dir: Path               # folder the scene's relative asset paths resolve against
+    checkpoint: Optional[Path]
     embodiment: str
-    object_name: str              # the scene's manipulated object
-    mesh_path: Path               # its mesh file (FoundationPose must track the same file)
-    tracked_name: Optional[str]
-    box_center: np.ndarray
-    T_base_initial: np.ndarray    # training reset pose (no yaw/xy randomization), base frame
-    target_lift_height: float
+    action_space: str
+    T_world_base: np.ndarray
     control_hz: float
     sim_dt: float                 # physics step; the sim's IK runs once per step
     episode_steps: int
-    gripper_open: float
-    gripper_closed: float
-    ready_joint_pos: np.ndarray   # arm joints of EmbodimentCfg.ready_joint_pos, rad
-    ready_gripper: float          # its carriage position, m
-    action_space: str
     ee_pos_scale: float           # task ActionConfig
     ee_rot_scale: float
-    checkpoint: Optional[Path]
-    robot: dict
-    episode_key: str
-    control: ControlConfig
-    sim_ik: SimIkConfig
-    workspace_min: np.ndarray     # commanded TCP position box, base frame
-    workspace_max: np.ndarray
-    logging: LoggingConfig = LoggingConfig()
+    gripper_open: float           # from the arm config (the embodiment)
+    gripper_closed: float
 
     @property
     def control_period_s(self) -> float:
         return 1.0 / self.control_hz
 
-    def with_mode(self, mode: Optional[str]) -> "JengaPolicyConfig":
-        if mode is None:
-            return self
-        control = replace(self.control, mode=mode)
-        control.validate()
-        return replace(self, control=control)
-
-    @classmethod
-    def load(cls, path: Optional[Path] = None) -> "JengaPolicyConfig":
-        path = Path(path or DEFAULT_CONFIG).resolve()
+    @staticmethod
+    def read(path: Path, arm: ArmConfig) -> Tuple[dict, dict, dict, dict]:
+        """(raw yaml, scene, task, SkillConfig fields) of a skill config.yaml."""
+        path = Path(path).resolve()
         raw = yaml.safe_load(path.read_text())
         base = path.parent
-        checkpoint = _path(base, (raw.get("policy") or {}).get("checkpoint"))
+        checkpoint = resolve_path(base, (raw.get("policy") or {}).get("checkpoint"))
         sim = raw.get("sim") or {}
-        scene_path = _path(base, sim.get("scene")) or _saved_with_checkpoint(checkpoint, "scene")
-        task_path = _path(base, sim.get("task")) or _saved_with_checkpoint(checkpoint, "task")
+        scene_path = resolve_path(base, sim.get("scene")) or _saved_with_checkpoint(checkpoint, "scene")
+        task_path = resolve_path(base, sim.get("task")) or _saved_with_checkpoint(checkpoint, "task")
         # A scene's asset paths are relative to the folder it was written in; the copy a run
         # saves keeps them, so they resolve against the original scene's folder.
         scene_dir = scene_path.parent if sim.get("scene") else _original_scene_dir(scene_path)
         scene = json.loads(scene_path.read_text())
         task = json.loads(task_path.read_text())
-
         base_pose = np.asarray(scene["robot"].get("base_pose", [0, 0, 0, 1, 0, 0, 0]), dtype=np.float64)
         if not np.allclose(base_pose[3:], [1, 0, 0, 0]):
-            # target_lift_height is along world z; with a rotated base it is not base z.
+            # Heights along world z are base z only with an unrotated base.
             raise ValueError(f"{scene_path}: robot base_pose rotation must be identity, got {base_pose[3:]}")
-        T_world_base = make_T(np.eye(3), base_pose[:3])
-
-        name = scene["manipulated_object"]
-        obj = next(o for o in scene["objects"] if o["name"] == name)
-        if obj.get("primitive") != "mesh" or not obj.get("asset_path"):
-            raise ValueError(f"{scene_path}: manipulated object {name!r} is not a mesh")
-        if any(abs(s - 1.0) > 1e-12 for s in obj.get("mesh_scale", [1.0, 1.0, 1.0])):
-            raise ValueError(f"{scene_path}: {name} mesh scale must be 1 to match FoundationPose's mesh")
-        pose = np.asarray(obj["initial_poses"][0], dtype=np.float64)
-        T_world_obj = make_T(quat_wxyz_to_matrix(pose[3:]), pose[:3])
-
-        if raw["object"].get("symmetry", "box") != "box":
-            raise ValueError("object.symmetry: only 'box' is implemented")
         action_space = scene["robot"].get("action_space")
         if action_space != ACTION_SPACE:
             raise ValueError(f"{scene_path}: robot.action_space is {action_space!r}; only {ACTION_SPACE!r} "
                              "is deployed")
-        action = task.get("action", {})
-        emb_raw = raw["embodiment"]
-        ready = np.asarray(emb_raw["ready_joint_pos"], dtype=np.float64)
-        if ready.shape != (6,):
-            raise ValueError("embodiment.ready_joint_pos must have 6 arm joint values")
-        safety = raw.get("safety", {})
-        workspace_min = np.asarray(safety["workspace_min"], dtype=np.float64)
-        workspace_max = np.asarray(safety["workspace_max"], dtype=np.float64)
-        if workspace_min.shape != (3,) or workspace_max.shape != (3,) or np.any(workspace_min >= workspace_max):
-            raise ValueError("safety.workspace_min / workspace_max must be 3 values each, min < max")
-        control = ControlConfig.from_raw(raw.get("control") or {})
-        sim_ik = SimIkConfig.from_raw(raw["sim_ik"], base)
-        if sim_ik.interpolate_goal and control.ik_solver != "sim":
-            raise ValueError("sim_ik.interpolate_goal needs control.ik_solver: sim (the driver interpolates "
-                             "its own Cartesian goals over the goal time)")
-        episode_key = str(raw.get("episode", {}).get("key", "s"))
-        keys = [episode_key, *control.keys().values()]
-        if len(set(keys)) != len(keys) or any(len(k) != 1 or k == "q" for k in keys):
-            raise ValueError(f"episode and control keys must be distinct single characters other than q: {keys}")
-        timing = task["timing"]
-        return cls(
-            path=path,
-            scene_path=scene_path,
-            task_path=task_path,
-            embodiment=scene["robot"]["embodiment"],
-            object_name=name,
-            mesh_path=_path(scene_dir, obj["asset_path"]),
-            tracked_name=raw["object"].get("tracked_name"),
-            box_center=np.asarray(raw["object"].get("box_center", [0, 0, 0]), dtype=np.float64),
-            T_base_initial=np.linalg.inv(T_world_base) @ T_world_obj,
-            target_lift_height=float(task["target_lift_height"]),
+        timing, action = task["timing"], task.get("action", {})
+        common = dict(
+            path=path, scene_path=scene_path, task_path=task_path, scene_dir=scene_dir, checkpoint=checkpoint,
+            embodiment=scene["robot"]["embodiment"], action_space=action_space,
+            T_world_base=make_T(np.eye(3), base_pose[:3]),
             control_hz=float(timing["control_hz"]),
-            # TimingConfig default when the task leaves it out.
+            # TimingConfig / ActionConfig defaults when the task leaves them out.
             sim_dt=float(timing.get("sim_dt", 0.002)),
             episode_steps=int(timing["episode_steps"]),
-            gripper_open=float(emb_raw["gripper_open"]),
-            gripper_closed=float(emb_raw["gripper_closed"]),
-            ready_joint_pos=ready,
-            ready_gripper=float(emb_raw["ready_gripper"]),
-            action_space=action_space,
-            # ActionConfig defaults when the task leaves them out.
             ee_pos_scale=float(action.get("ee_pos_scale", 0.01)),
             ee_rot_scale=float(action.get("ee_rot_scale", 0.05)),
-            checkpoint=checkpoint,
-            robot={k: v for k, v in (raw.get("robot") or {}).items() if v},
-            episode_key=episode_key,
-            control=control,
-            sim_ik=sim_ik,
-            workspace_min=workspace_min,
-            workspace_max=workspace_max,
-            logging=LoggingConfig.from_raw(raw.get("logging") or {}),
+            gripper_open=arm.gripper_open, gripper_closed=arm.gripper_closed,
         )
+        return raw, scene, task, common
 
     def describe(self) -> dict:
-        return {"config": str(self.path), "scene": str(self.scene_path), "task": str(self.task_path),
-                "embodiment": self.embodiment, "object": self.object_name, "mesh": str(self.mesh_path),
-                "tracked_name": self.tracked_name, "box_center": self.box_center.tolist(),
-                "T_base_initial": self.T_base_initial.tolist(), "target_lift_height": self.target_lift_height,
-                "control_hz": self.control_hz, "sim_dt": self.sim_dt, "episode_steps": self.episode_steps,
-                "gripper_open": self.gripper_open, "gripper_closed": self.gripper_closed,
-                "ready_joint_pos": self.ready_joint_pos.tolist(), "ready_gripper": self.ready_gripper,
-                "action_space": self.action_space, "ee_pos_scale": self.ee_pos_scale,
-                "ee_rot_scale": self.ee_rot_scale, "checkpoint": str(self.checkpoint),
-                "episode_key": self.episode_key, "control": asdict(self.control),
-                "sim_ik": {**asdict(self.sim_ik), "model": str(self.sim_ik.model)},
-                "workspace_min": self.workspace_min.tolist(), "workspace_max": self.workspace_max.tolist(),
-                "logging": asdict(self.logging)}
+        return jsonable(self)
+
+    def check_matches(self, other: "SkillConfig") -> None:
+        """Skills share one arm, IK and tick schedule: refuse ones trained differently."""
+        for name in ("embodiment", "control_hz", "sim_dt", "action_space"):
+            if getattr(self, name) != getattr(other, name):
+                raise ValueError(f"{self.path}: {name} {getattr(self, name)!r} differs from {other.path}'s "
+                                 f"{getattr(other, name)!r}")
+        if not np.allclose(self.T_world_base, other.T_world_base):
+            raise ValueError(f"{self.path}: robot base pose differs from {other.path}'s")

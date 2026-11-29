@@ -12,7 +12,7 @@ def manipulation_hooks(args, recovery=None, camera=None):
         from manipulation.basic_manipulation.session import manipulation_session
 
         return manipulation_session(args, camera)
-    if args.manipulation == "policy":
+    if args.manipulation in ("grasp", "sequence"):
         from manipulation.policy.session import policy_session
 
         return policy_session(args, recovery, camera)

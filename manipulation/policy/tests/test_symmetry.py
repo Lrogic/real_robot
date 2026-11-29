@@ -90,7 +90,7 @@ def test_actor_vector_layout():
                             T_base_tcp=T_tcp, T_base_obj=T_obj, goal_pos=goal,
                             gripper_open=0.04, gripper_closed=0.0)
     vec = obs.build_actor_obs(terms)
-    assert vec.shape == (obs.ACTOR_DIM,) == (37,)
+    assert vec.shape == (obs.GRASP_DIM,) == (37,)
     assert np.allclose(vec[6:8], 0.01)
     assert vec[23] == pytest.approx(0.75)
     assert np.allclose(vec[24:31], [0.365, 0.0, 0.0375, 0.5, 0.5, -0.5, 0.5])

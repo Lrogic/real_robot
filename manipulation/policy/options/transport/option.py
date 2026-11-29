@@ -1,0 +1,200 @@
+"""The transport option: carry the grasped block to just above the release goal.
+
+Start: a trusted block pose, the robot state and a release goal. The block's pose in the TCP
+frame is measured once (T_tcp_obj); the goal's box-symmetric copy closest to the held block's
+orientation is the one to place, so the final TCP is (that goal raised by hover_height_m) @
+inv(T_tcp_obj). The TCP then goes through four waypoints: up until the block is
+lift_height_m above the goal, a turn in place to the final orientation, across at that
+height, and down to the final TCP. The gripper stays closed.
+
+Each tick moves the commanded TCP toward the current waypoint by at most max_speed_m_s and
+max_rot_speed_deg_s times the step time. The command starts at the measured TCP and then
+follows the last sent command, so a sagging arm cannot stall it; it moves on to the next
+waypoint once the measured TCP is within the via tolerances. SUCCESS: the last waypoint is
+commanded, the measured TCP is within the final tolerances or has settled (moved less than
+settle_m over settle_s: the joints can stop a few mm short under friction), and the block is
+in the region the release policy starts from (start_region, the release task's start). FAILURE:
+timeout_s, or the block moved max_slip_m from its place in the gripper.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from collections import deque
+from typing import Callable, List, Optional
+
+import numpy as np
+import yaml
+
+from ...actions import EeTarget, matrix_to_rotvec
+from ...observations import make_T, rotvec_to_matrix
+from ...symmetry import rotation_angle
+from ..base import FAILURE, SUCCESS, Option, OptionStep, TickContext
+
+WAYPOINT_NAMES = ("lift", "turn", "across", "down")
+
+
+@dataclass(frozen=True)
+class TransportConfig:
+    path: Path
+    lift_height_m: float
+    hover_height_m: float
+    max_speed_m_s: float
+    max_rot_speed_deg_s: float
+    via_pos_tol_m: float
+    via_rot_tol_deg: float
+    final_pos_tol_m: float
+    final_rot_tol_deg: float
+    timeout_s: float
+    max_slip_m: float
+    settle_s: float
+    settle_m: float
+
+    @classmethod
+    def load(cls, path: Path) -> "TransportConfig":
+        path = Path(path).resolve()
+        raw = yaml.safe_load(path.read_text())
+        names = [n for n in cls.__dataclass_fields__ if n != "path"]
+        unknown, missing = set(raw) - set(names), set(names) - set(raw)
+        if unknown or missing:
+            raise ValueError(f"{path}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
+        cfg = cls(path=path, **{n: float(raw[n]) for n in names})
+        if any(getattr(cfg, n) <= 0 for n in names if n != "hover_height_m") or cfg.hover_height_m < 0:
+            raise ValueError(f"{path}: every value must be > 0 (hover_height_m >= 0)")
+        if cfg.lift_height_m < cfg.hover_height_m:
+            raise ValueError(f"{path}: lift_height_m must be >= hover_height_m")
+        return cfg
+
+
+def step_toward(T_from: np.ndarray, T_to: np.ndarray, max_dp: float, max_dr: float):
+    """(T, dp, drotvec, reached): T_from moved toward T_to by at most max_dp m and max_dr rad."""
+    dp = T_to[:3, 3] - T_from[:3, 3]
+    dr = matrix_to_rotvec(T_to[:3, :3] @ T_from[:3, :3].T)
+    n, a = float(np.linalg.norm(dp)), float(np.linalg.norm(dr))
+    reached = n <= max_dp and a <= max_dr
+    if reached:
+        return np.array(T_to, dtype=np.float64), dp, dr, True
+    if n > max_dp:
+        dp = dp * (max_dp / n)
+    if a > max_dr:
+        dr = dr * (max_dr / a)
+    return make_T(rotvec_to_matrix(dr) @ T_from[:3, :3], T_from[:3, 3] + dp), dp, dr, reached
+
+
+def waypoints(T_tcp: np.ndarray, T_tcp_final: np.ndarray, rise: float) -> List[np.ndarray]:
+    """lift, turn, across, down. rise: how far the final TCP is below the carrying height."""
+    z_high = max(T_tcp[2, 3], T_tcp_final[2, 3] + rise)
+    lift = T_tcp.copy()
+    lift[2, 3] = z_high
+    turn = make_T(T_tcp_final[:3, :3], lift[:3, 3])
+    across = T_tcp_final.copy()
+    across[2, 3] = z_high
+    return [lift, turn, across, T_tcp_final.copy()]
+
+
+class TransportOption(Option):
+    name = "transport"
+
+    def __init__(self, cfg: TransportConfig, step_time_s: float, gripper_closed: float,
+                 start_region: Optional[Callable] = None):
+        """start_region(T_obj, T_goal) -> None, or why the block is not where the next option starts."""
+        self.cfg, self.step_time_s, self.gripper_closed = cfg, step_time_s, gripper_closed
+        self.start_region = start_region
+        self._recent: deque = deque()
+        self._goal: Optional[np.ndarray] = None
+        self.waypoints: List[np.ndarray] = []
+        self.index = 0
+        self.T_cmd: Optional[np.ndarray] = None
+        self.T_tcp_obj: Optional[np.ndarray] = None
+        self.T_obj_final: Optional[np.ndarray] = None
+        self._started_at = 0.0
+
+    def start(self, ctx: TickContext) -> Optional[str]:
+        if ctx.T_base_goal is None:
+            return "no release goal"
+        if ctx.robot is None or ctx.T_compose is None:
+            return "no robot state"
+        if not ctx.pose_usable:
+            return "waiting for a trusted object pose"
+        T_tcp, T_obj = ctx.T_compose, ctx.T_obj
+        self.T_tcp_obj = np.linalg.inv(T_tcp) @ T_obj
+        self._goal = ctx.pose.closest(ctx.T_base_goal, T_obj[:3, :3]).T
+        self.T_obj_final = self._goal.copy()
+        self.T_obj_final[2, 3] += self.cfg.hover_height_m
+        T_tcp_final = self.T_obj_final @ np.linalg.inv(self.T_tcp_obj)
+        self.waypoints = waypoints(T_tcp, T_tcp_final, self.cfg.lift_height_m - self.cfg.hover_height_m)
+        self.index, self.T_cmd, self._started_at = 0, T_tcp.copy(), ctx.now
+        self._recent.clear()
+        return None
+
+    def start_info(self) -> dict:
+        return {"T_tcp_object": self.T_tcp_obj.tolist(), "T_base_object_final": self.T_obj_final.tolist(),
+                "waypoints": [w.tolist() for w in self.waypoints]}
+
+    def _settled(self, now: float, p: np.ndarray) -> bool:
+        """The measured TCP moved less than settle_m over the last settle_s."""
+        self._recent.append((now, p.copy()))
+        while len(self._recent) > 1 and now - self._recent[1][0] >= self.cfg.settle_s:
+            self._recent.popleft()
+        span = now - self._recent[0][0]
+        return span >= self.cfg.settle_s and max(float(np.linalg.norm(q - p)) for _, q in self._recent) < self.cfg.settle_m
+
+    def _errors(self, T_tcp: np.ndarray, T_way: np.ndarray):
+        return (float(np.linalg.norm(T_tcp[:3, 3] - T_way[:3, 3])),
+                float(np.degrees(rotation_angle(T_tcp[:3, :3], T_way[:3, :3]))))
+
+    def tick(self, ctx: TickContext) -> OptionStep:
+        out = OptionStep(step=self.index, goal=self.T_obj_final[:3, 3], goal_from=None)
+        if ctx.robot is None or ctx.T_compose is None:
+            out.action_error = "no robot state"
+            return out
+        T_tcp = ctx.T_compose
+        last = self.index == len(self.waypoints) - 1
+        d, angle = self._errors(T_tcp, self.waypoints[self.index])
+        out.record = {"waypoint": WAYPOINT_NAMES[self.index], "waypoint_pos_err_m": d, "waypoint_rot_err_deg": angle}
+        if ctx.pose_usable:
+            slip = float(np.linalg.norm((np.linalg.inv(T_tcp) @ ctx.T_obj)[:3, 3] - self.T_tcp_obj[:3, 3]))
+            out.record["slip_m"] = slip
+            if slip > self.cfg.max_slip_m:
+                out.status, out.reason = FAILURE, f"block moved {1000 * slip:.0f} mm in the gripper"
+                return out
+        settled = self._settled(ctx.now, T_tcp[:3, 3])
+        cmd_at_waypoint = np.allclose(self.T_cmd, self.waypoints[self.index], atol=1e-9)
+        if cmd_at_waypoint and last:
+            near = d <= self.cfg.final_pos_tol_m and angle <= self.cfg.final_rot_tol_deg
+            if near or settled:
+                problem = "object pose untrusted" if not ctx.pose_usable else (
+                    None if self.start_region is None else self.start_region(ctx.T_obj, self._goal))
+                if problem is None:
+                    out.status = SUCCESS
+                    out.reason = (f"{'at' if near else 'settled near'} the hover pose ({1000 * d:.1f} mm, "
+                                  f"{angle:.1f} deg); block where release starts")
+                    return out
+                out.reason = f"at the end, but {problem}"
+        elif cmd_at_waypoint:
+            if d <= self.cfg.via_pos_tol_m and angle <= self.cfg.via_rot_tol_deg:
+                self.index += 1
+                out.step = self.index
+                out.record["waypoint"] = WAYPOINT_NAMES[self.index]
+        if ctx.now - self._started_at > self.cfg.timeout_s:
+            out.status = FAILURE
+            out.reason = f"not at the hover pose after {self.cfg.timeout_s:g} s (at {WAYPOINT_NAMES[self.index]})"
+            return out
+        T_next, dp, dr, _ = step_toward(self.T_cmd, self.waypoints[self.index],
+                                        self.cfg.max_speed_m_s * self.step_time_s,
+                                        np.radians(self.cfg.max_rot_speed_deg_s) * self.step_time_s)
+        out.target = EeTarget(T_base_target=T_next, T_base_start=self.T_cmd.copy(), gripper=self.gripper_closed,
+                              gripper_open=False, clipped=np.zeros(6), delta_pos=dp, delta_rotvec=dr)
+        return out
+
+    def stepped(self, target: EeTarget) -> None:
+        self.T_cmd = target.T_base_target.copy()
+
+    def describe(self) -> dict:
+        return {"name": self.name, "config": str(self.cfg.path)}
+
+    def status_line(self) -> Optional[str]:
+        if not self.waypoints:
+            return None
+        return f"transport {WAYPOINT_NAMES[self.index]} ({self.index + 1}/{len(self.waypoints)})"

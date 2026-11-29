@@ -17,7 +17,9 @@ for path in (VISION_DIR, VISION_DIR.parent):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from manipulation.policy.jenga.config import JengaPolicyConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
+from manipulation.policy.options.release.config import ReleaseConfig  # noqa: E402
 from pipeline.pipeline_args import parse_pipeline_args, pipeline_parser  # noqa: E402
 from pipeline.run_configs import snapshot_run_configs  # noqa: E402
 
@@ -56,22 +58,40 @@ class RunConfigsTests(unittest.TestCase):
             self.assertTrue((out / name).is_file(), name)
         self.assertFalse((out / "manipulation").exists())
 
-    def test_policy(self):
-        cfg = JengaPolicyConfig.load()
-        if cfg.checkpoint is None or not cfg.checkpoint.is_file():
-            self.skipTest(f"checkpoint {cfg.checkpoint} is missing")
-        argv = ["--save-path", str(self.run), "--camera", "move", "--recovery", "--manipulation", "policy",
-                "--policy-control", "shadow"]
-        out = _snapshot(_parse(argv), "track", argv) / "manipulation"
-        policy = json.loads((out / "policy.json").read_text())
-        self.assertEqual(policy["control"]["mode"], "shadow")
-        self.assertEqual(policy["checkpoint"], str(cfg.checkpoint))
+    def _check_skill(self, out, cfg):
         self.assertEqual((out / "checkpoint" / cfg.checkpoint.name).read_bytes(), cfg.checkpoint.read_bytes())
         self.assertEqual(json.loads((out / "task.json").read_text()), json.loads(cfg.task_path.read_text()))
         for name in ("config.yaml", "scene.json"):
             self.assertTrue((out / name).is_file(), name)
         if (cfg.checkpoint.parent / "params").is_dir():
             self.assertTrue((out / "checkpoint" / "params" / "env.yaml").is_file())
+
+    def test_grasp(self):
+        cfg = GraspConfig.load(ArmConfig.load())
+        if cfg.checkpoint is None or not cfg.checkpoint.is_file():
+            self.skipTest(f"checkpoint {cfg.checkpoint} is missing")
+        argv = ["--save-path", str(self.run), "--camera", "move", "--recovery", "--manipulation", "grasp",
+                "--policy-control", "shadow"]
+        out = _snapshot(_parse(argv), "track", argv) / "manipulation"
+        policy = json.loads((out / "policy.json").read_text())
+        self.assertEqual(policy["control"]["mode"], "shadow")
+        self.assertEqual(policy["option_configs"]["grasp"]["checkpoint"], str(cfg.checkpoint))
+        self.assertTrue((out / "config.yaml").is_file())
+        self._check_skill(out / "grasp", cfg)
+        self.assertFalse((out / "release").exists())
+
+    def test_sequence(self):
+        arm = ArmConfig.load()
+        cfgs = {"grasp": GraspConfig.load(arm), "release": ReleaseConfig.load(arm)}
+        if any(c.checkpoint is None or not c.checkpoint.is_file() for c in cfgs.values()):
+            self.skipTest("a checkpoint is missing")
+        argv = ["--save-path", str(self.run), "--camera", "move", "--recovery", "--manipulation", "sequence"]
+        out = _snapshot(_parse(argv), "track", argv) / "manipulation"
+        policy = json.loads((out / "policy.json").read_text())
+        self.assertEqual(set(policy["option_configs"]), {"grasp", "transport", "release"})
+        self.assertTrue((out / "transport" / "config.yaml").is_file())
+        for name, cfg in cfgs.items():
+            self._check_skill(out / name, cfg)
 
     def test_each_invocation_keeps_its_own_folder(self):
         argv = ["--save-path", str(self.run), "--camera", "parked"]
