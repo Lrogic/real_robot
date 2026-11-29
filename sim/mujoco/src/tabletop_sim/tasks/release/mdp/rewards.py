@@ -11,7 +11,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from tabletop_sim.tasks.grasp.mdp import rewards as grasp_rewards
 from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
-from tabletop_sim.tasks.release.mdp import task_state
+from tabletop_sim.tasks.release.mdp import observations, task_state
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -95,3 +95,13 @@ def release_moving(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEn
   object (about 1 when it moves at ~0.1 m/s or spins at ~1 rad/s, about 0 at
   rest); 0 on every other step. Use with a nonpositive weight."""
   return gripper_opened(env, action_name).float() * (1.0 - task_state.stillness(env, object_cfg))
+
+
+def action_rate_clipped(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+  """Sum over one action term's dims of (clip(a_t) - clip(a_{t-1}))^2, with clip to [-1, 1]:
+  the change the term actually applies. mjlab's ``action_rate_l2`` reads the raw policy output,
+  which is unbounded."""
+  mgr = env.action_manager
+  sl = observations.action_term_slice(env, action_name)
+  a, prev = mgr.action[:, sl].clamp(-1.0, 1.0), mgr.prev_action[:, sl].clamp(-1.0, 1.0)
+  return torch.sum(torch.square(a - prev), dim=1)

@@ -80,6 +80,7 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d["domain_randomization"]["friction"].update(support_object=[0.5, 0.0, 0.1]), "support_object"),
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
+    (lambda d: d.update(w_action_rate=0.5), "w_action_rate"),
     (lambda d: d.update(release_stillness_spin_scale=-0.5), "release_stillness_spin_scale"),
   ],
 )
@@ -187,7 +188,11 @@ def test_object_solref_reaches_the_compiled_geom():
 
 
 def test_stillness_scaling_is_off_except_in_the_wide_bridge():
-  wide = ("release_bridge_wide_wxai.json", "release_bridge_wide_10hz_wxai.json")
+  wide = (
+    "release_bridge_wide_wxai.json",
+    "release_bridge_wide_10hz_wxai.json",
+    "release_bridge_wide_10hz_smooth_wxai.json",
+  )
   for path in TASKS:
     on = load_release_task_config(path).release_scale_by_stillness
     assert on == (path.name in wide), path.name
@@ -203,3 +208,10 @@ def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
   for k in ("timing", "w_terminated", "w_arm_speed", "w_joint_vel"):
     base.pop(k); fast.pop(k)
   assert fast == base
+
+
+def test_wide_bridge_10hz_smooth_adds_action_rate():
+  fast = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_wxai.json").read_text())
+  smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
+  assert smooth["w_action_rate"] == -0.25
+  assert {**fast, "w_action_rate": -0.25} == smooth

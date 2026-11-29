@@ -36,6 +36,7 @@ GOAL_PERCEPTION_NAME = "goal_perception"
 PERCEPTION_NAME = grasp_cfg.PERCEPTION_NAME
 ACTION_HOLD_NAME = grasp_cfg.ACTION_HOLD_NAME
 GRIPPER_ACTION_NAME = grasp_cfg.GRIPPER_ACTION_NAME
+ARM_ACTION_NAME = "arm"  # grasp_cfg._actions' arm term
 POSE_HISTORY_SENSOR = grasp_cfg.POSE_HISTORY_SENSOR
 FINGER_SENSORS = grasp_cfg.FINGER_SENSORS
 SUPPORT_PAIRS = "support_object"
@@ -130,8 +131,10 @@ def _observations(task: ReleaseTaskConfig, ent: grasp_cfg._Entities) -> dict[str
         t["is_grasped"] = ObservationTermCfg(func=g_obs.is_grasped, params=_grasp_params(ent, task))
     else:
       perceived = {"perception_name": PERCEPTION_NAME}
+      # The actor does not observe the object pose in the base frame; tcp_to_obj_pose and
+      # obj_to_goal_pose carry what it needs. Uncomment to restore.
+      # t["object_pose"] = ObservationTermCfg(func=g_obs.perceived_object_pose, params=perceived)
       t |= {
-        "object_pose": ObservationTermCfg(func=g_obs.perceived_object_pose, params=perceived),
         "tcp_to_obj_pose": ObservationTermCfg(
           func=r_obs.perceived_tcp_to_obj_pose, params={"tcp_cfg": ent.tcp(), **perceived}
         ),
@@ -140,6 +143,10 @@ def _observations(task: ReleaseTaskConfig, ent: grasp_cfg._Entities) -> dict[str
           params={**perceived, "goal_perception_name": GOAL_PERCEPTION_NAME, "symmetry": symmetry},
         ),
       }
+    # The previous arm action, clipped to [-1, 1]: w_action_rate depends on it.
+    t["last_action"] = ObservationTermCfg(
+      func=r_obs.last_action_clipped, params={"action_name": ARM_ACTION_NAME}
+    )
     return t
 
   return {
@@ -224,6 +231,10 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
       func=r.release_moving,
       weight=task.w_release_moving / n,
       params={"action_name": GRIPPER_ACTION_NAME, "object_cfg": ent.object()},
+    )
+  if task.w_action_rate != 0:
+    rewards["action_rate"] = RewardTermCfg(
+      func=r.action_rate_clipped, weight=task.w_action_rate / n, params={"action_name": ARM_ACTION_NAME}
     )
   if task.w_joint_vel != 0:
     rewards["joint_vel"] = RewardTermCfg(

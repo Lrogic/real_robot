@@ -313,6 +313,12 @@ class ReleaseTaskConfig:
   squared arm joint velocities (rad/s)^2, every step. Penalizes all arm motion, quadratically,
   for smoother control (``w_arm_speed`` only penalizes speed above ``arm_speed_threshold``).
   0 leaves the term out."""
+  w_action_rate: float = 0.0
+  """Weight (nonpositive) of the change in the arm actions from the previous control step,
+  both clipped to [-1, 1] as the action term applies them: sum over the six arm actions of
+  (a_t - a_{t-1})^2, up to 24. Penalizes reversals and jumps, not steady motion; the gripper
+  action is left out. The policy sees a_{t-1} through the ``last_action`` observation.
+  0 leaves the term out."""
   reward_normalization: float = 10.0
   include_is_grasped_obs: bool = True
   grasp_min_force: float = 0.2
@@ -414,6 +420,7 @@ class ReleaseTaskConfig:
       "w_joint_pos_limits",
       "w_gripper_switch",
       "w_joint_vel",
+      "w_action_rate",
       "w_robot_collision",
       "w_support_disturb",
       "w_terminated",

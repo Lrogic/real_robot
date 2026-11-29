@@ -138,7 +138,8 @@ def test_actor_and_critic_goal_obs_agree_without_noise(tmp_path, dataset):
     dims = [d[0] for d in om.group_obs_term_dim[group]]
     start = sum(dims[: names.index(name)])
     return obs[group][:, start : start + dims[names.index(name)]]
-  for name in ("object_pose", "tcp_to_obj_pose", "obj_to_goal_pose"):
+  # The actor has no object_pose term (see release env_cfg); its relative terms match the critic's.
+  for name in ("tcp_to_obj_pose", "obj_to_goal_pose"):
     assert torch.allclose(term("actor", name), term("critic", name), atol=1e-5), name
   # The goal observation uses the symmetric goal nearest the object, so at the
   # start its rotation part is a small turn (TCP noise + slip only).
@@ -282,11 +283,35 @@ def test_joint_vel_penalty_is_the_arm_joints_squared_speed(tmp_path, dataset):
   env.close()
 
 
+def test_actor_observations_and_clipped_action_rate(tmp_path, dataset):
+  env = _env(tmp_path, dataset, num_envs=8, w_action_rate=-0.25)
+  om = env.observation_manager
+  actor, critic = om.active_terms["actor"], om.active_terms["critic"]
+  assert "qpos" in actor and "object_pose" not in actor and "last_action" in actor
+  assert {"qpos", "object_pose", "last_action"} <= set(critic)
+  assert {"tcp_to_obj_pose", "obj_to_goal_pose"} <= set(actor)
+  dim = env.action_manager.total_action_dim
+  cfg = env.reward_manager.get_term_cfg("action_rate")
+  env.reset()
+  a1 = torch.zeros(env.num_envs, dim, device=DEVICE); a1[:, 0] = 5.0; a1[:, 2] = -0.5; a1[:, -1] = -3.0
+  a2 = a1.clone(); a2[:, 0] = -0.25; a2[:, 2] = 0.5
+  env.step(a1)
+  obs, *_ = env.step(a2)
+  # last_action is the arm part of the action just applied, clipped; it is the actor's last term.
+  last = env.observation_manager.compute_group("actor")
+  assert torch.allclose(last[:, -6:], a2[:, :6].clamp(-1, 1))
+  # Arm only, clipped: (-0.25 - 1)^2 + (0.5 + 0.5)^2; the gripper is left out.
+  expected = torch.full((env.num_envs,), 1.25 ** 2 + 1.0, device=DEVICE)
+  assert torch.allclose(cfg.func(env, **cfg.params), expected)
+  env.close()
+
+
 def test_stillness_scaling_off_leaves_released_unchanged(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=4)
   assert "stillness_action_name" not in env.reward_manager.get_term_cfg("released").params
   assert "release_stillness" not in env.metrics_manager.active_terms
   assert "joint_vel" not in env.reward_manager.active_terms
+  assert "action_rate" not in env.reward_manager.active_terms
   # Gripper switches are logged even though w_gripper_switch is 0.
   assert "gripper_switches" in env.metrics_manager.active_terms
   env.close()

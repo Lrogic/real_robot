@@ -505,15 +505,37 @@ velocity feed-forward and is the same law as the sim actuator.
 It reuses `bridge_wide_wxai.pt`; the dataset check does not depend on the control rate. The real
 session runs one tick rate, taken from the grasp option, and `SkillConfig.check_matches` refuses
 options with different `control_hz`, so the real side needs a per-option rate before this policy
-can follow the 20 Hz grasp. If the arm still reverses on many steps, the next term is an
-action-rate penalty; it needs the last action as an observation and the clipped action, since
-mjlab's `action_rate_l2` and `last_action` read the raw policy output (up to about ±20 here,
-`clip_actions` is null).
+can follow the 20 Hz grasp.
+
+**`release_bridge_wide_10hz_smooth_wxai.json`** (not trained yet) is the 10 Hz task with
+`w_action_rate` −0.25, and every release task now has a different actor observation:
+- **Action rate.** `w_action_rate` weights `action_rate_clipped` (`tasks/release/mdp/rewards.py`):
+  the sum over the six arm actions of (a_t − a_{t−1})², both clipped to [−1, 1] as the action
+  term applies them, up to 24. The gripper is left out. mjlab's `action_rate_l2` and
+  `last_action` read the raw policy output, which reaches about ±20 here (`clip_actions` is null),
+  so neither is used directly. In the `model_800` rollouts the sum was 4.0 per step (median, p90
+  12): a full flip on one axis every step. At −0.25 that median step costs half a step of full
+  `released` reward; steady motion costs nothing.
+- **Actor observations, set in code** (`tasks/release/env_cfg.py::_observations`, commented
+  out rather than configured): no `object_pose`; `tcp_to_obj_pose` and `obj_to_goal_pose` stay.
+  New `last_action` (actor and critic): the previous step's six arm actions clipped to
+  [−1, 1], zeros after a reset; the gripper action is left out, as in the penalty. The critic
+  keeps the true `object_pose`. Actor 44 values (was 45: `object_pose` 7 out, `last_action` 6
+  in), critic 66.
+- **Consequences.** Release checkpoints trained before this change (`release_bridge_wide`
+  `model_800`, the tower and first bridge runs) no longer match the sim env's actor layout, so
+  `play.py` cannot run them on the current code. The real release option builds a fixed layout
+  (`manipulation/policy/options/release/observations.py`, `RELEASE_TERMS`, with
+  `object_pose`), which still matches `model_800`; a new checkpoint needs that list changed, the
+  last clipped arm action fed in (the session already logs it as `action_clipped`), and
+  `test_release_obs.py` updated.
 
 ## Open items
 
-- Train `release_bridge_wide_10hz_wxai.json`; compare `released_frac`, `release_stillness`,
-  `gripper_switches` and the shake measures above.
+- Train `release_bridge_wide_10hz_wxai.json` / `release_bridge_wide_10hz_smooth_wxai.json`;
+  compare `released_frac`, `release_stillness`, `gripper_switches` and the shake measures above.
+- Real side: the release observation layout (`RELEASE_TERMS`: drop `object_pose`, add the
+  clipped last arm action) for checkpoints trained after the observation change.
 - Real side: a per-option control rate in the session, so the 10 Hz release can follow the 20 Hz
   grasp.
 - Start-state lift: change the lift's order so `joint_3` is not pinned (see "Why the lift times

@@ -89,3 +89,21 @@ def perceived_obj_to_goal_pose(
   g: PerceivedGoal = env.command_manager.get_term(goal_perception_name)  # type: ignore[assignment]
   goal_quat = placement.closest_symmetric_quat(g.quat_w, p.quat_w, symmetry)
   return relative_pose_b(env, robot_name, p.pos_w, p.quat_w, g.pos_w, goal_quat)
+
+
+def action_term_slice(env: ManagerBasedRlEnv, action_name: str) -> slice:
+  """Where one action term's values sit in the action manager's full action vector."""
+  mgr = env.action_manager
+  start = 0
+  for name, dim in zip(mgr.active_terms, mgr.action_term_dim):
+    if name == action_name:
+      return slice(start, start + dim)
+    start += dim
+  raise KeyError(f"no action term {action_name!r}")
+
+
+def last_action_clipped(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+  """One action term's part of the previous control step's action, clipped to [-1, 1] as the
+  term applies it. During observation computation ``action_manager.action`` still holds the
+  action just applied; it is zero after a reset."""
+  return env.action_manager.action[:, action_term_slice(env, action_name)].clamp(-1.0, 1.0)

@@ -25,6 +25,7 @@
   "w_joint_pos_limits": -10.0,
   "w_gripper_switch": 0.0,
   "w_joint_vel": 0.0,
+  "w_action_rate": 0.0,
   "reward_normalization": 10.0,
   "include_is_grasped_obs": true,
   "grasp_min_force": 0.2,
