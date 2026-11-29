@@ -224,9 +224,10 @@ def test_release_moving_penalizes_opening_on_a_moving_object(tmp_path, dataset):
   env.close()
 
 
-def test_release_rewards_scale_with_stillness_at_the_last_opening(tmp_path, dataset):
+def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
   """With release_scale_by_stillness, the gripper action records the object's stillness when
-  the command switches to open; released (and retreat through it) are multiplied by it."""
+  the command switches to open and keeps the episode's minimum; released (and retreat
+  through it) are multiplied by it."""
   env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True)
   grip = env.action_manager.get_term("gripper")
   params = dict(env.reward_manager.get_term_cfg("released").params)
@@ -254,11 +255,30 @@ def test_release_rewards_scale_with_stillness_at_the_last_opening(tmp_path, data
   # The rewards are the unscaled ones times the recorded value.
   scaled = rewards.released(env, **params)
   assert torch.allclose(scaled, rewards.released(env, **unscaled) * grip.release_stillness)
-  # A regrasp and a calm second release overwrite the hurried first one.
+  # A regrasp and a calm second release do not repair the hurried first one.
   for _ in range(10):
     env.step(hold)
-  env.step(opened)
-  assert float(grip.release_stillness.median()) > 0.9
+  calm = hold.clone(); calm[:, -1] = 1.0
+  env.step(calm)
+  assert bool((grip.release_stillness <= moving + 1e-6).all())
+  assert float(grip.release_stillness.median()) < 0.5
+  env.close()
+
+
+def test_joint_vel_penalty_is_the_arm_joints_squared_speed(tmp_path, dataset):
+  env = _env(tmp_path, dataset, num_envs=8, w_joint_vel=-1.0)
+  cfg = env.reward_manager.get_term_cfg("joint_vel")
+  robot = env.scene["robot"]
+  arm = cfg.params["asset_cfg"]
+  assert [robot.joint_names[i] for i in arm.joint_ids] == [f"joint_{i}" for i in range(6)]
+  dim = env.action_manager.total_action_dim
+  move = torch.zeros(env.num_envs, dim, device=DEVICE); move[:, 2] = -1.0; move[:, -1] = -1.0
+  env.reset()
+  for _ in range(3):
+    env.step(move)
+  expected = torch.sum(robot.data.joint_vel[:, :6] ** 2, dim=1)
+  assert float(expected.min()) > 0.0
+  assert torch.allclose(cfg.func(env, **cfg.params), expected)
   env.close()
 
 
@@ -266,4 +286,7 @@ def test_stillness_scaling_off_leaves_released_unchanged(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=4)
   assert "stillness_action_name" not in env.reward_manager.get_term_cfg("released").params
   assert "release_stillness" not in env.metrics_manager.active_terms
+  assert "joint_vel" not in env.reward_manager.active_terms
+  # Gripper switches are logged even though w_gripper_switch is 0.
+  assert "gripper_switches" in env.metrics_manager.active_terms
   env.close()

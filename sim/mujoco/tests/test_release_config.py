@@ -79,6 +79,7 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d["start"].update(settle_steps_range=[5, 2]), "settle_steps_range"),
     (lambda d: d["domain_randomization"]["friction"].update(support_object=[0.5, 0.0, 0.1]), "support_object"),
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
+    (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
     (lambda d: d.update(release_stillness_spin_scale=-0.5), "release_stillness_spin_scale"),
   ],
 )
@@ -186,6 +187,19 @@ def test_object_solref_reaches_the_compiled_geom():
 
 
 def test_stillness_scaling_is_off_except_in_the_wide_bridge():
+  wide = ("release_bridge_wide_wxai.json", "release_bridge_wide_10hz_wxai.json")
   for path in TASKS:
     on = load_release_task_config(path).release_scale_by_stillness
-    assert on == (path.name == "release_bridge_wide_wxai.json"), path.name
+    assert on == (path.name in wide), path.name
+
+
+def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
+  base = json.loads((RELEASE / "tasks" / "release_bridge_wide_wxai.json").read_text())
+  fast = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_wxai.json").read_text())
+  assert fast["timing"] == {**base["timing"], "control_hz": 10.0, "episode_steps": 75}
+  # A per-event penalty doubles with the tick length: halved to keep its cost per event.
+  assert fast["w_terminated"] == base["w_terminated"] / 2
+  assert (fast["w_arm_speed"], fast["w_joint_vel"]) == (0.0, -1.0)
+  for k in ("timing", "w_terminated", "w_arm_speed", "w_joint_vel"):
+    base.pop(k); fast.pop(k)
+  assert fast == base

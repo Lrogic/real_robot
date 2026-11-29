@@ -41,14 +41,16 @@ start states from `scripts/generate_release_starts.py`. Configs: `configs/releas
   penalties for robot contact with the table or supports, disturbing the supports, ending the
   episode (block dropped or support toppled), arm speed and joint limits, and `release_moving`.
   With `release_scale_by_stillness`, `released` and `retreat` are also multiplied by the block's
-  stillness when the gripper was last commanded open (see "Stable release").
+  stillness at the episode's least still gripper opening (see "Stable release"). `w_joint_vel`
+  (mjlab's `joint_vel_l2` on the six arm joints) penalizes all arm joint speed.
 - **Logging.** `Episode_Termination/<term>` is the number of envs that term ended per control
   step, averaged over the iteration's steps, so one NaN reset in a 32-step iteration shows as
   0.0312. `Curriculum/termination_counts/<term>` (grasp and release) is the running total since the
   start of training. `Episode_Metrics/released_frac` counts releases without the stillness factor
   and drives the curriculum. `Episode_Metrics/release_stillness` (only with
-  `release_scale_by_stillness`) is the stillness recorded at the episode's last opening, and 1 for
+  `release_scale_by_stillness`) is the lowest stillness over the episode's openings, and 1 for
   an episode that never opened, so it reads near 1 until `released_frac` is clearly above 0.
+  `Episode_Metrics/gripper_switches` (always logged) counts gripper command changes per episode.
 - **Generator counts.** The generator's `attempts` counts every lift started, including the
   attempts still in progress when it stops (about one per env), and leaves out grasp timeouts. The
   kept share of *finished* attempts is `kept / (kept + rejections other than grasp_timeout)`. The
@@ -186,8 +188,9 @@ This led to **`release_bridge_wide_wxai.json`**:
   7.5 mm overhanging past each outer edge. There is a 30 mm gap for the fingers.
 - **Anchor:** centre base (0.25, −0.13) m, radius 50 mm, yaw 0 ± 30 deg. See "Anchor placement
   for the wide bridge".
-- **Status:** start states generated (20,000 rows, below). Training started 2026-11-27 as
-  `release_bridge_wide/2026-11-27_16-52-50` (1500 iterations).
+- **Status:** start states generated (20,000 rows, below). Trained 2026-11-27 as
+  `release_bridge_wide/2026-11-27_16-52-50` (stopped at iteration 820; `model_800` was run on the
+  real arm in `options4`–`6`). Its release shakes; see "The shaky release and the 10 Hz task".
 
 ## Flat block on the real arm
 
@@ -426,14 +429,17 @@ and `retreat` on how the release happened. The second is implemented.
 **Stillness-scaled release (`release_scale_by_stillness`).**
 - `HeldGripperAction` (`tasks/release/mdp/actions.py`) records the block's stillness on each step
   whose gripper command switches to open: `(1 − tanh(s_v·speed))·(1 − tanh(s_w·spin))`, measured
-  when the command is processed. It is 1 at reset, and every later opening overwrites it, so a
-  regrasp and a calmer second release replace a hurried first one.
+  when the command is processed. It is 1 at reset and keeps the episode's minimum, so one
+  hurried opening caps the release reward for the rest of the episode. (It first kept the *last*
+  opening instead; the policy exploited that, see below.)
 - `released`, and `retreat` through it, are multiplied by the recorded value. `released_frac`
   (the curriculum metric) stays unscaled. The `release_stillness` metric logs the recorded value.
 - Options: `release_stillness_speed_scale` (s_v, default 11 per m/s) and
   `release_stillness_spin_scale` (s_w, default 0.5 per rad/s). On only in
-  `release_bridge_wide_wxai.json`, which also sets `w_release_moving` to 0.
-- Tests: `test_release_env.py` (still and moving releases, the overwrite, scaling off) and
+  `release_bridge_wide_wxai.json` and `release_bridge_wide_10hz_wxai.json`, which also set
+  `w_release_moving` to 0.
+- Tests: `test_release_env.py` (still and moving releases, a calm reopening not repairing a
+  hurried one, scaling off) and
   `test_release_config.py`.
 
 **How the scales were set,** from two sim measurements on the wide bridge:
@@ -447,9 +453,69 @@ So s_v = 11 puts the score's midpoint at 0.05 m/s (0.1 m/s scores about 0.2), an
 lenient (midpoint about 1.1 rad/s). The first bridge run's typical release (0.1 m/s, 1.4 rad/s)
 would keep about 0.08 of the release reward.
 
+## The shaky release and the 10 Hz task
+
+On the real arm and in sim, `release_bridge_wide` `model_800` shakes the arm as it lets go. The
+sim side is 512 episodes at full difficulty (pose noise and DR on), first 3.5 s. The real side is
+the release option of `options4`–`6` (`options2` and `options3` never reached it), sim IK.
+
+| | Sim | Real release | Real scripted transport (same arm) |
+|---|---|---|---|
+| Arm action components at ±1 | 93% | 91–93% | – |
+| Arm action sign flips | 14% | 16–24% | – |
+| TCP direction reversals (moving steps) | 24% | 16–30% | 4–6% |
+| TCP speed, median / p95 | 75 / 200 mm/s | 71–103 / 154–247 mm/s | 35–40 / 60 mm/s |
+| TCP turn rate, median / p95 | 38 / 68 deg/s | 30–46 / 53–67 deg/s | 2–3 / 28–30 deg/s |
+| Gripper command switches | 19 in 3.5 s | 9–15 in 2.6–6 s | 0 |
+| Wrist pitch (joint 3) step-to-step reversals | 46% | 47% | – |
+
+- **It is the policy, not a sim-to-real gap.** The real arm reproduces the sim behaviour, and the
+  same arm under the scripted transport reverses on only 4–6% of steps.
+- **The release reward was exploited.** The gripper opened a median 12 times per episode (p90
+  40). The first opening came about 7 steps in, with the block at about 115 mm/s and 57 deg/s
+  (stillness median 0.08). The last one, which the reward then used, came at about 4.7 s
+  (median 0.88), hence `release_stillness` 0.82 in training. Nothing penalized the chatter or
+  the bang-bang arm: `w_gripper_switch` 0, no action-rate term, `w_arm_speed` −0.1 above 0.5 rad/s.
+- **The block's speed on the real arm cannot be read from FoundationPose here.** Relative to the
+  TCP the tracked block appears to move 187 mm/s (median) during the release, against 22 mm/s
+  during the smooth transport: tracking error and timing, not the block. In sim the held block
+  slips only 4 mm/s in the hand.
+- **The real loop runs at 17.4 Hz** (54 ms median tick, 90 ms p90), not the trained 20 Hz.
+
+**Joint velocity, sim vs real.** The real `arm_qd_rad_s` is quantized in steps of 0.0024420 rad/s
+(every value in 51,754 ticks over 38 runs) and never exactly 0 at rest (std 0.0024–0.003 rad/s on
+joints 0–2, 0.010–0.013 on the wrist). For the same release policy, the velocity read at a tick
+is 1.35–1.62× the joint's average velocity over the interval since the previous tick on the real
+arm (median of the fastest joint 1.54) and 1.53–1.88× in sim (1.63): both arms speed up through
+each step about equally. Pooling every real run since October gives 1.3, but that mixes older,
+smoother grasp policies and control settings and is not a sim-vs-real difference. With the
+goal time 0 these runs used, the driver's position cascade (`sim2real_control.md`) has no
+velocity feed-forward and is the same law as the sim actuator.
+
+**`release_bridge_wide_10hz_wxai.json`** (not trained yet) is `release_bridge_wide_wxai.json` with:
+- `control_hz` 10 and `episode_steps` 75 (same 7.5 s): the real loop has time to keep up, and
+  with the action scales unchanged the top speed halves to 100 mm/s and 29 deg/s;
+- `w_terminated` −2.5: a one-off penalty doubles with the tick length;
+- `w_arm_speed` 0 and `w_joint_vel` −1 (`joint_vel_l2` on the arm joints). The rollouts above
+  give a sum of squared arm joint speeds of about 1.1 (rad/s)² per step; at half speed a typical
+  moving step costs about 13% of a step's full `released` reward;
+- the least-still opening (all tasks with stillness scaling; see "Stable release"). Gripper
+  switches are logged, not penalized: after the minimum, extra openings gain nothing.
+
+It reuses `bridge_wide_wxai.pt`; the dataset check does not depend on the control rate. The real
+session runs one tick rate, taken from the grasp option, and `SkillConfig.check_matches` refuses
+options with different `control_hz`, so the real side needs a per-option rate before this policy
+can follow the 20 Hz grasp. If the arm still reverses on many steps, the next term is an
+action-rate penalty; it needs the last action as an observation and the clipped action, since
+mjlab's `action_rate_l2` and `last_action` read the raw policy output (up to about ±20 here,
+`clip_actions` is null).
+
 ## Open items
 
-- Evaluate `release_bridge_wide/2026-11-27_16-52-50`.
+- Train `release_bridge_wide_10hz_wxai.json`; compare `released_frac`, `release_stillness`,
+  `gripper_switches` and the shake measures above.
+- Real side: a per-option control rate in the session, so the 10 Hz release can follow the 20 Hz
+  grasp.
 - Start-state lift: change the lift's order so `joint_3` is not pinned (see "Why the lift times
   out"). Make the generator report kept / finished attempts.
 - Simplify the gripper "opened" check to `target == open_pos` for binary grippers, in

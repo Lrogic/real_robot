@@ -308,6 +308,11 @@ class ReleaseTaskConfig:
   w_gripper_speed: float = 0.0
   w_joint_pos_limits: float = -10.0
   w_gripper_switch: float = 0.0
+  w_joint_vel: float = 0.0
+  """Weight (nonpositive) of mjlab's ``joint_vel_l2`` on the six arm joints: the sum of the
+  squared arm joint velocities (rad/s)^2, every step. Penalizes all arm motion, quadratically,
+  for smoother control (``w_arm_speed`` only penalizes speed above ``arm_speed_threshold``).
+  0 leaves the term out."""
   reward_normalization: float = 10.0
   include_is_grasped_obs: bool = True
   grasp_min_force: float = 0.2
@@ -348,11 +353,12 @@ class ReleaseTaskConfig:
   form ``released`` uses): opening on a still object costs about nothing. 0
   disables it, together with the ``moving_release_frac`` metric."""
   release_scale_by_stillness: bool = False
-  """Scale ``released`` and ``retreat`` by how still the object was when the gripper was
-  last commanded open: (1 - tanh(speed_scale * speed)) * (1 - tanh(spin_scale * spin)),
-  recorded at that step and kept until the next opening or the episode ends. A release at
-  rest keeps the full reward; a hurried one keeps little of it. Adds the
-  ``release_stillness`` metric (the recorded value; 1 when the gripper never opened)."""
+  """Scale ``released`` and ``retreat`` by how still the object was at the episode's least
+  still gripper opening: (1 - tanh(speed_scale * speed)) * (1 - tanh(spin_scale * spin)),
+  measured on every step whose command switches to open, keeping the minimum until the
+  episode ends. A release at rest keeps the full reward; one hurried opening caps the rest
+  of the episode, so reopening calmly later does not repair it. Adds the
+  ``release_stillness`` metric (the recorded minimum; 1 when the gripper never opened)."""
   release_stillness_speed_scale: float = 11.0
   """1/(m/s). 11 puts the score's midpoint at 0.05 m/s, where a release toward the edge of
   the 25 mm support tops starts to cost sideways margin."""
@@ -407,6 +413,7 @@ class ReleaseTaskConfig:
       "w_gripper_speed",
       "w_joint_pos_limits",
       "w_gripper_switch",
+      "w_joint_vel",
       "w_robot_collision",
       "w_support_disturb",
       "w_terminated",

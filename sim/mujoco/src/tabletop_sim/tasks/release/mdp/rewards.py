@@ -40,7 +40,7 @@ def released(
 ) -> torch.Tensor:
   """In [0, 1]: placed within the tolerances, no finger contact, gripper open,
   times the object's stillness. With ``stillness_action_name``, also times the
-  stillness recorded at the last opening (``HeldGripperAction.release_stillness``)."""
+  lowest stillness over the episode's openings (``HeldGripperAction.release_stillness``)."""
   ok = (
     task_state.is_placed(env, command_name, object_cfg, pos_tol, rot_tol_deg)
     & task_state.fingers_clear(env, sensor_names)

@@ -60,6 +60,6 @@ def moving_release(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEn
 
 
 def release_stillness(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
-  """Use with ``reduce="last"``: the stillness recorded at the episode's last opening
+  """Use with ``reduce="last"``: the lowest stillness over the episode's openings
   (1 if the gripper was never opened)."""
   return env.action_manager.get_term(action_name).release_stillness  # type: ignore[attr-defined]

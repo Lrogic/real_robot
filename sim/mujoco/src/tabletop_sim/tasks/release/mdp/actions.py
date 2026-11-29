@@ -25,8 +25,8 @@ if TYPE_CHECKING:
 @dataclass(kw_only=True)
 class HeldGripperActionCfg(GripperActionCfg):
   stillness_object: str | None = None
-  """When set, record that object's stillness on every step whose command switches to
-  open (``HeldGripperAction.release_stillness``)."""
+  """When set, record the lowest stillness of that object over the steps whose command
+  switches to open (``HeldGripperAction.release_stillness``)."""
   stillness_speed_scale: float = 11.0
   stillness_spin_scale: float = 0.5
 
@@ -46,10 +46,10 @@ class HeldGripperAction(GripperAction):
   a first "open" counts as a switch.
 
   With ``stillness_object`` set, ``release_stillness`` holds, per env, the
-  object's stillness on the last step whose command switched to open, measured
-  when the command is processed (the state the policy acted on). It is 1 at the
-  start of an episode and is overwritten by every later opening, so a regrasp
-  and a calmer second release replace a hurried first one."""
+  lowest object stillness over the episode's steps whose command switched to
+  open, measured when the command is processed (the state the policy acted on).
+  It is 1 at the start of an episode. Keeping the minimum means one hurried
+  opening caps the episode: closing and reopening calmly later does not undo it."""
 
   cfg: HeldGripperActionCfg
 
@@ -70,7 +70,7 @@ class HeldGripperAction(GripperAction):
       lin = torch.linalg.norm(data.root_link_lin_vel_w, dim=-1)
       ang = torch.linalg.norm(data.root_link_ang_vel_w, dim=-1)
       s = stillness_from_speeds(lin, ang, self.cfg.stillness_speed_scale, self.cfg.stillness_spin_scale)
-      self.release_stillness[:] = torch.where(opened, s, self.release_stillness)
+      self.release_stillness[:] = torch.where(opened, torch.minimum(s, self.release_stillness), self.release_stillness)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)

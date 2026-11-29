@@ -10,7 +10,7 @@ from pathlib import Path
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import joint_pos_limits
 from mjlab.envs.mdp.events import reset_scene_to_default
-from mjlab.envs.mdp.rewards import is_terminated
+from mjlab.envs.mdp.rewards import is_terminated, joint_vel_l2
 from mjlab.managers.command_manager import CommandTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
@@ -225,6 +225,10 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
       weight=task.w_release_moving / n,
       params={"action_name": GRIPPER_ACTION_NAME, "object_cfg": ent.object()},
     )
+  if task.w_joint_vel != 0:
+    rewards["joint_vel"] = RewardTermCfg(
+      func=joint_vel_l2, weight=task.w_joint_vel / n, params={"asset_cfg": ent.arm()}
+    )
   if task.w_gripper_switch != 0:
     rewards["gripper_switch"] = RewardTermCfg(
       func=g.gripper_switch,
@@ -307,10 +311,10 @@ def _metrics(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
       params={"action_name": GRIPPER_ACTION_NAME, "object_cfg": ent.object()},
       reduce="max",
     )
-  if task.w_gripper_switch != 0:
-    metrics["gripper_switches"] = MetricsTermCfg(
-      func=grasp_mdp.rewards.gripper_switch, params={"action_name": GRIPPER_ACTION_NAME}, reduce="sum"
-    )
+  # Gripper command changes per episode, logged whether or not they are penalized.
+  metrics["gripper_switches"] = MetricsTermCfg(
+    func=grasp_mdp.rewards.gripper_switch, params={"action_name": GRIPPER_ACTION_NAME}, reduce="sum"
+  )
   return metrics
 
 
