@@ -81,6 +81,7 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
     (lambda d: d.update(w_action_rate=0.5), "w_action_rate"),
+    (lambda d: (d.update(smoothness_curriculum=True), d["curriculum"].update(enabled=False)), "smoothness_curriculum"),
     (lambda d: d.update(release_stillness_spin_scale=-0.5), "release_stillness_spin_scale"),
   ],
 )
@@ -192,6 +193,7 @@ def test_stillness_scaling_is_off_except_in_the_wide_bridge():
     "release_bridge_wide_wxai.json",
     "release_bridge_wide_10hz_wxai.json",
     "release_bridge_wide_10hz_smooth_wxai.json",
+    "release_bridge_wide_10hz_close_wxai.json",
   )
   for path in TASKS:
     on = load_release_task_config(path).release_scale_by_stillness
@@ -210,8 +212,18 @@ def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
   assert fast == base
 
 
+def test_wide_bridge_10hz_close_adds_closeness_and_the_smoothness_curriculum():
+  smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
+  close = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").read_text())
+  changed = {"release_scale_by_closeness": True, "smoothness_curriculum": True}
+  assert {k: close[k] for k in changed} == changed
+  assert {**smooth, **changed} == close
+  assert load_release_task_config(RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").curriculum.enabled
+
+
 def test_wide_bridge_10hz_smooth_adds_action_rate():
   fast = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_wxai.json").read_text())
   smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
-  assert smooth["w_action_rate"] == -0.25
-  assert {**fast, "w_action_rate": -0.25} == smooth
+  changed = {"w_action_rate": -0.5, "w_joint_vel": -0.5}
+  assert {k: smooth[k] for k in changed} == changed
+  assert {**fast, **changed} == smooth

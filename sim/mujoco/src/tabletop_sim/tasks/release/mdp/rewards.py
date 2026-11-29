@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from tabletop_sim.tasks.grasp.mdp import curriculum
 from tabletop_sim.tasks.grasp.mdp import rewards as grasp_rewards
 from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
 from tabletop_sim.tasks.release.mdp import observations, task_state
@@ -36,19 +37,23 @@ def released(
   open_pos: float,
   closed_pos: float,
   max_closure: float,
+  stillness_speed_scale: float = 5.0,
+  stillness_spin_scale: float = 2.0,
   stillness_action_name: str | None = None,
 ) -> torch.Tensor:
   """In [0, 1]: placed within the tolerances, no finger contact, gripper open,
-  times the object's stillness. With ``stillness_action_name``, also times the
-  lowest stillness over the episode's openings (``HeldGripperAction.release_stillness``)."""
+  times the object's current stillness (``stillness_speed_scale`` per m/s,
+  ``stillness_spin_scale`` per rad/s). With ``stillness_action_name``, also times the
+  lowest opening score of the episode (``HeldGripperAction.release_quality``: stillness, times
+  closeness to the goal when configured)."""
   ok = (
     task_state.is_placed(env, command_name, object_cfg, pos_tol, rot_tol_deg)
     & task_state.fingers_clear(env, sensor_names)
     & task_state.gripper_open(env, gripper_cfg, open_pos, closed_pos, max_closure)
   )
-  out = ok.float() * task_state.stillness(env, object_cfg)
+  out = ok.float() * task_state.stillness(env, object_cfg, stillness_speed_scale, stillness_spin_scale)
   if stillness_action_name is not None:
-    out = out * env.action_manager.get_term(stillness_action_name).release_stillness  # type: ignore[attr-defined]
+    out = out * env.action_manager.get_term(stillness_action_name).release_quality  # type: ignore[attr-defined]
   return out
 
 
@@ -97,11 +102,19 @@ def release_moving(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEn
   return gripper_opened(env, action_name).float() * (1.0 - task_state.stillness(env, object_cfg))
 
 
-def action_rate_clipped(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+def action_rate_clipped(env: ManagerBasedRlEnv, action_name: str, by_difficulty: bool = False) -> torch.Tensor:
   """Sum over one action term's dims of (clip(a_t) - clip(a_{t-1}))^2, with clip to [-1, 1]:
   the change the term actually applies. mjlab's ``action_rate_l2`` reads the raw policy output,
   which is unbounded."""
   mgr = env.action_manager
   sl = observations.action_term_slice(env, action_name)
   a, prev = mgr.action[:, sl].clamp(-1.0, 1.0), mgr.prev_action[:, sl].clamp(-1.0, 1.0)
-  return torch.sum(torch.square(a - prev), dim=1)
+  out = torch.sum(torch.square(a - prev), dim=1)
+  return out * curriculum.episode_difficulty(env) if by_difficulty else out
+
+
+def joint_vel_l2(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg, by_difficulty: bool = False) -> torch.Tensor:
+  """mjlab's ``joint_vel_l2`` (sum of squared joint velocities), optionally times the episode's
+  curriculum difficulty."""
+  out = torch.sum(torch.square(env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]), dim=1)
+  return out * curriculum.episode_difficulty(env) if by_difficulty else out

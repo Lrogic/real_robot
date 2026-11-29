@@ -49,6 +49,8 @@
   "release_scale_by_stillness": false,
   "release_stillness_speed_scale": 11.0,
   "release_stillness_spin_scale": 0.5,
+  "release_scale_by_closeness": false,
+  "smoothness_curriculum": false,
   "drop_below_goal_m": 0.03,
   "topple_tilt_deg": 30.0,
   "topple_displacement_m": 0.03,

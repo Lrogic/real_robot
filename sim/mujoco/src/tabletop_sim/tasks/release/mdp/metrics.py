@@ -15,8 +15,10 @@ if TYPE_CHECKING:
 
 
 def released_fraction(env: ManagerBasedRlEnv, **released_params) -> torch.Tensor:
-  """Use with ``reduce="sum"``: released steps (``released`` > 0.5) / max episode length."""
-  return (rewards.released(env, **released_params) > 0.5).float() / env.max_episode_length
+  """Use with ``reduce="sum"``: the episode's sum of ``released`` (called without the opening
+  score: placed, fingers clear, gripper open, times the object's current stillness) / max
+  episode length. A settled release counts about 1 per step, a settling one partly."""
+  return rewards.released(env, **released_params) / env.max_episode_length
 
 
 def placed_fraction(
@@ -63,3 +65,15 @@ def release_stillness(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
   """Use with ``reduce="last"``: the lowest stillness over the episode's openings
   (1 if the gripper was never opened)."""
   return env.action_manager.get_term(action_name).release_stillness  # type: ignore[attr-defined]
+
+
+def release_closeness(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+  """Use with ``reduce="last"``: the lowest closeness to the goal over the episode's
+  openings (1 if the gripper was never opened)."""
+  return env.action_manager.get_term(action_name).release_closeness  # type: ignore[attr-defined]
+
+
+def release_quality(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+  """Use with ``reduce="last"``: the lowest opening score (stillness x closeness) of the
+  episode, the factor ``released`` uses (1 if the gripper was never opened)."""
+  return env.action_manager.get_term(action_name).release_quality  # type: ignore[attr-defined]

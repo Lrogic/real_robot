@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from tabletop_sim.tasks.grasp.mdp.actions import GripperAction, GripperActionCfg
+from tabletop_sim.tasks.release.mdp import placement
 from tabletop_sim.tasks.release.mdp.task_state import stillness_from_speeds
 
 if TYPE_CHECKING:
@@ -29,6 +30,12 @@ class HeldGripperActionCfg(GripperActionCfg):
   switches to open (``HeldGripperAction.release_stillness``)."""
   stillness_speed_scale: float = 11.0
   stillness_spin_scale: float = 0.5
+  closeness_command: str | None = None
+  """When set (with ``stillness_object``), also score each opening by the object's closeness
+  to that command's goal (``ReleaseGoalCommand``): 1 - tanh(pos_scale * d_pos + rot_scale * d_rot),
+  ``place``'s kernel."""
+  closeness_pos_scale: float = 30.0
+  closeness_rot_scale: float = 2.0
 
   def build(self, env: ManagerBasedRlEnv) -> HeldGripperAction:
     if self.mode not in ("binary", "absolute", "delta"):
@@ -45,18 +52,24 @@ class HeldGripperAction(GripperAction):
   marks the command as already given, so a first "close" keeps squeezing and
   a first "open" counts as a switch.
 
-  With ``stillness_object`` set, ``release_stillness`` holds, per env, the
-  lowest object stillness over the episode's steps whose command switched to
-  open, measured when the command is processed (the state the policy acted on).
-  It is 1 at the start of an episode. Keeping the minimum means one hurried
-  opening caps the episode: closing and reopening calmly later does not undo it."""
+  With ``stillness_object`` set, every step whose command switches to open is
+  scored when the command is processed (the state the policy acted on):
+  stillness, times closeness to the goal with ``closeness_command``. Per
+  env, ``release_quality`` keeps the lowest score over the episode's openings
+  (the reward uses it); ``release_stillness`` and ``release_closeness`` keep the
+  lowest of each factor, for logging. All are 1 at the start of an episode.
+  Keeping the minimum means one hurried or misplaced opening caps the episode:
+  closing and reopening well later does not undo it."""
 
   cfg: HeldGripperActionCfg
 
   def __init__(self, cfg: HeldGripperActionCfg, env):
     super().__init__(cfg, env)
     self.release_stillness = torch.ones(self.num_envs, device=self.device)
+    self.release_closeness = torch.ones(self.num_envs, device=self.device)
+    self.release_quality = torch.ones(self.num_envs, device=self.device)
     self._stillness_object = env.scene[cfg.stillness_object] if cfg.stillness_object else None
+    self._env = env
 
   def process_actions(self, actions: torch.Tensor) -> None:
     super().process_actions(actions)
@@ -70,7 +83,14 @@ class HeldGripperAction(GripperAction):
       lin = torch.linalg.norm(data.root_link_lin_vel_w, dim=-1)
       ang = torch.linalg.norm(data.root_link_ang_vel_w, dim=-1)
       s = stillness_from_speeds(lin, ang, self.cfg.stillness_speed_scale, self.cfg.stillness_spin_scale)
-      self.release_stillness[:] = torch.where(opened, torch.minimum(s, self.release_stillness), self.release_stillness)
+      c = torch.ones_like(s)
+      if self.cfg.closeness_command is not None:
+        goal = self._env.command_manager.get_term(self.cfg.closeness_command)
+        d_pos = torch.linalg.norm(data.root_link_pos_w - goal.goal_pos, dim=-1)  # type: ignore[attr-defined]
+        d_rot = placement.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
+        c = 1.0 - torch.tanh(self.cfg.closeness_pos_scale * d_pos + self.cfg.closeness_rot_scale * d_rot)
+      for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, s * c)):
+        buf[:] = torch.where(opened, torch.minimum(v, buf), buf)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
@@ -81,3 +101,5 @@ class HeldGripperAction(GripperAction):
     self._fresh[ids] = False
     if hasattr(self, "release_stillness"):
       self.release_stillness[ids] = 1.0
+      self.release_closeness[ids] = 1.0
+      self.release_quality[ids] = 1.0

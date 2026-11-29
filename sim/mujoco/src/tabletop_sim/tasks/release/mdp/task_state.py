@@ -66,10 +66,12 @@ def stillness_from_speeds(
   return (1.0 - torch.tanh(speed_scale * lin)) * (1.0 - torch.tanh(spin_scale * ang))
 
 
-def stillness(env: ManagerBasedRlEnv, object_cfg: SceneEntityCfg) -> torch.Tensor:
-  """In (0, 1]: 1 at rest (grasp's ``stable_hold`` form, scales 5 and 2)."""
+def stillness(
+  env: ManagerBasedRlEnv, object_cfg: SceneEntityCfg, speed_scale: float = 5.0, spin_scale: float = 2.0
+) -> torch.Tensor:
+  """In (0, 1]: 1 at rest (grasp's ``stable_hold`` form; its scales 5 and 2 by default)."""
   lin, ang = grasp_state.object_speeds(env, object_cfg)
-  return stillness_from_speeds(lin, ang)
+  return stillness_from_speeds(lin, ang, speed_scale, spin_scale)
 
 
 

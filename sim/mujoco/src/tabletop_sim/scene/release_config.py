@@ -366,11 +366,22 @@ class ReleaseTaskConfig:
   of the episode, so reopening calmly later does not repair it. Adds the
   ``release_stillness`` metric (the recorded minimum; 1 when the gripper never opened)."""
   release_stillness_speed_scale: float = 11.0
-  """1/(m/s). 11 puts the score's midpoint at 0.05 m/s, where a release toward the edge of
-  the 25 mm support tops starts to cost sideways margin."""
+  """1/(m/s). Used for the stillness scored at an opening and for the object's current
+  stillness inside ``released`` (every step). 11 puts the score's midpoint at 0.05 m/s, where
+  a release toward the edge of the 25 mm support tops starts to cost sideways margin."""
   release_stillness_spin_scale: float = 0.5
   """1/(rad/s). Spin barely affects whether a released bridge stays on the supports, so it
   is scored leniently (midpoint about 1.1 rad/s)."""
+  release_scale_by_closeness: bool = False
+  """With ``release_scale_by_stillness``, also score each opening by how close the object is
+  to the goal then, with ``place``'s kernel: closeness = 1 - tanh(place_pos_scale * d_pos +
+  place_rot_scale * d_rot), d_pos the distance and d_rot the angle to the nearest symmetric
+  goal. The opening's score is stillness x closeness and the episode keeps its lowest, so
+  letting go away from the goal caps the release reward."""
+  smoothness_curriculum: bool = False
+  """Multiply ``w_joint_vel`` and ``w_action_rate`` by the episode's curriculum difficulty, so
+  the smoothness penalties start at 0 and reach full weight with the curriculum. Needs
+  ``curriculum.enabled``."""
 
   # Terminations.
   drop_below_goal_m: float = 0.03
@@ -445,6 +456,8 @@ class ReleaseTaskConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"task.{name} must be finite and nonnegative, got {value}")
+    if self.smoothness_curriculum and not self.curriculum.enabled:
+      raise ConfigError("task.smoothness_curriculum needs curriculum.enabled (difficulty is 0 without it)")
     for name in (
       "release_pos_tol",
       "release_rot_tol_deg",
@@ -513,7 +526,12 @@ class ReleaseTaskConfig:
         kwargs[f.name] = PoseNoiseSourceConfig.from_dict(
           value, "task.goal_pose_noise", _default_goal_noise()
         )
-      elif f.name in ("include_is_grasped_obs", "release_scale_by_stillness"):
+      elif f.name in (
+        "include_is_grasped_obs",
+        "release_scale_by_stillness",
+        "release_scale_by_closeness",
+        "smoothness_curriculum",
+      ):
         kwargs[f.name] = bool(value)
       else:
         kwargs[f.name] = _number(f"task.{f.name}", value)

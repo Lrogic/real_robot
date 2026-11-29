@@ -10,7 +10,7 @@ from pathlib import Path
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import joint_pos_limits
 from mjlab.envs.mdp.events import reset_scene_to_default
-from mjlab.envs.mdp.rewards import is_terminated, joint_vel_l2
+from mjlab.envs.mdp.rewards import is_terminated
 from mjlab.managers.command_manager import CommandTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
@@ -172,6 +172,9 @@ def _released_params(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, scaled: 
     "open_pos": ent.emb.gripper_open,
     "closed_pos": ent.emb.gripper_closed,
     "max_closure": task.release_max_closure,
+    # The same scales as the stillness scored at an opening (HeldGripperAction).
+    "stillness_speed_scale": task.release_stillness_speed_scale,
+    "stillness_spin_scale": task.release_stillness_spin_scale,
   }
 
 
@@ -234,11 +237,15 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
     )
   if task.w_action_rate != 0:
     rewards["action_rate"] = RewardTermCfg(
-      func=r.action_rate_clipped, weight=task.w_action_rate / n, params={"action_name": ARM_ACTION_NAME}
+      func=r.action_rate_clipped,
+      weight=task.w_action_rate / n,
+      params={"action_name": ARM_ACTION_NAME, "by_difficulty": task.smoothness_curriculum},
     )
   if task.w_joint_vel != 0:
     rewards["joint_vel"] = RewardTermCfg(
-      func=joint_vel_l2, weight=task.w_joint_vel / n, params={"asset_cfg": ent.arm()}
+      func=r.joint_vel_l2,
+      weight=task.w_joint_vel / n,
+      params={"asset_cfg": ent.arm(), "by_difficulty": task.smoothness_curriculum},
     )
   if task.w_gripper_switch != 0:
     rewards["gripper_switch"] = RewardTermCfg(
@@ -315,6 +322,11 @@ def _metrics(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
     metrics["release_stillness"] = MetricsTermCfg(
       func=m.release_stillness, params={"action_name": GRIPPER_ACTION_NAME}, reduce="last"
     )
+    if task.release_scale_by_closeness:
+      for name in ("release_closeness", "release_quality"):
+        metrics[name] = MetricsTermCfg(
+          func=getattr(m, name), params={"action_name": GRIPPER_ACTION_NAME}, reduce="last"
+        )
   if task.w_release_moving != 0:
     # Fraction of episodes with an opening while the object was clearly moving.
     metrics["moving_release_frac"] = MetricsTermCfg(
@@ -461,6 +473,12 @@ def make_release_env_cfg_from_configs(
     if task.release_scale_by_stillness
     else {}
   )
+  if task.release_scale_by_stillness and task.release_scale_by_closeness:
+    stillness |= {
+      "closeness_command": COMMAND_NAME,
+      "closeness_pos_scale": task.place_pos_scale,
+      "closeness_rot_scale": task.place_rot_scale,
+    }
   actions[GRIPPER_ACTION_NAME] = mdp.HeldGripperActionCfg.from_grasp(actions[GRIPPER_ACTION_NAME], **stillness)  # type: ignore[arg-type]
 
   return ManagerBasedRlEnvCfg(

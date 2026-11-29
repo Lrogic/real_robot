@@ -46,8 +46,10 @@ start states from `scripts/generate_release_starts.py`. Configs: `configs/releas
 - **Logging.** `Episode_Termination/<term>` is the number of envs that term ended per control
   step, averaged over the iteration's steps, so one NaN reset in a 32-step iteration shows as
   0.0312. `Curriculum/termination_counts/<term>` (grasp and release) is the running total since the
-  start of training. `Episode_Metrics/released_frac` counts releases without the stillness factor
-  and drives the curriculum. `Episode_Metrics/release_stillness` (only with
+  start of training. `Episode_Metrics/released_frac` is the episode's sum of `released` without the
+  opening score (placed, fingers clear, gripper open, times the block's current stillness),
+  divided by the maximum episode length, and drives the curriculum. It counted steps with
+  `released` > 0.5 until 2026-11-29. `Episode_Metrics/release_stillness` (only with
   `release_scale_by_stillness`) is the lowest stillness over the episode's openings, and 1 for
   an episode that never opened, so it reads near 1 until `released_frac` is clearly above 0.
   `Episode_Metrics/gripper_switches` (always logged) counts gripper command changes per episode.
@@ -416,7 +418,8 @@ of finished attempts; which phase and body was not checked.
 
 `release_moving` (`w_release_moving`, −5 in the release tasks) is a penalty on the step the gripper
 command switches to open, times (1 − stillness) of the block. Stillness is
-`(1 − tanh(5·speed))·(1 − tanh(2·spin))`; `released` uses the same measure. It does not change
+`(1 − tanh(5·speed))·(1 − tanh(2·spin))`; `released` used the same measure (it now uses the
+opening scales, below). It does not change
 behaviour: per episode about −0.9, against +13.5 for `released`, +8.9 for `place` and +6.2 for
 `retreat`. `moving_release_frac` stayed at about 1.0 throughout the first bridge run. Stillness now
 enters the reward through `released` (every step, after the release) and `release_moving` (on the
@@ -435,7 +438,10 @@ and `retreat` on how the release happened. The second is implemented.
 - `released`, and `retreat` through it, are multiplied by the recorded value. `released_frac`
   (the curriculum metric) stays unscaled. The `release_stillness` metric logs the recorded value.
 - Options: `release_stillness_speed_scale` (s_v, default 11 per m/s) and
-  `release_stillness_spin_scale` (s_w, default 0.5 per rad/s). On only in
+  `release_stillness_spin_scale` (s_w, default 0.5 per rad/s). The same scales also set the
+  block's current stillness inside `released` (every step, in every release task; it was 5 and 2,
+  grasp's `stable_hold` values, until 2026-11-29), so a release is judged on one measure.
+  Stillness scaling at openings is on only in
   `release_bridge_wide_wxai.json` and `release_bridge_wide_10hz_wxai.json`, which also set
   `w_release_moving` to 0.
 - Tests: `test_release_env.py` (still and moving releases, a calm reopening not repairing a
@@ -508,14 +514,22 @@ options with different `control_hz`, so the real side needs a per-option rate be
 can follow the 20 Hz grasp.
 
 **`release_bridge_wide_10hz_smooth_wxai.json`** (not trained yet) is the 10 Hz task with
-`w_action_rate` −0.25, and every release task now has a different actor observation:
+`w_action_rate` −0.5 and `w_joint_vel` −0.5, and every release task now has a different actor
+observation:
 - **Action rate.** `w_action_rate` weights `action_rate_clipped` (`tasks/release/mdp/rewards.py`):
   the sum over the six arm actions of (a_t − a_{t−1})², both clipped to [−1, 1] as the action
   term applies them, up to 24. The gripper is left out. mjlab's `action_rate_l2` and
   `last_action` read the raw policy output, which reaches about ±20 here (`clip_actions` is null),
   so neither is used directly. In the `model_800` rollouts the sum was 4.0 per step (median, p90
-  12): a full flip on one axis every step. At −0.25 that median step costs half a step of full
+  12): a full flip on one axis every step. At −0.5 that median step costs a full step of
   `released` reward; steady motion costs nothing.
+- **Caution, not yet resolved.** From the release start states the sim arm barely responds to
+  small actions: a constant action held for 1 s moves the TCP 0.1 mm at 0.05, about 1 mm at
+  0.25, 2–3 mm at 0.5 and 5–29 mm at 1.0 (100 mm commanded), at 10 and 20 Hz alike. 65% of the
+  starts have joint_3 within 5% of its 0.85 soft limit; a 0.95 factor frees upward motion
+  (5 → 16 mm) but not the rest. Scripted releases capped at 0.25 or 0.5 of full action mostly
+  never reached the goal in 4 s. So the smoothness penalties may push against the only actions
+  that move the arm; watch for a policy that stalls.
 - **Actor observations, set in code** (`tasks/release/env_cfg.py::_observations`, commented
   out rather than configured): no `object_pose`; `tcp_to_obj_pose` and `obj_to_goal_pose` stay.
   New `last_action` (actor and critic): the previous step's six arm actions clipped to
@@ -530,10 +544,47 @@ can follow the 20 Hz grasp.
   last clipped arm action fed in (the session already logs it as `action_clipped`), and
   `test_release_obs.py` updated.
 
+### `round2`: swing and drop, and the closeness fix
+
+`release_bridge_wide_10hz_smooth_round2/2026-11-29_13-15-20` (the smooth task, 16 steps per
+iteration, `gamma` 0.98, `lam` 0.9; the 10 Hz step costs twice the physics of a 20 Hz one, so the
+20 Hz setting of 32 steps took 6.5 s per iteration and covered twice the time). At iteration
+about 340 and full difficulty: dropped about 9%, `released_frac` about 0.44, `release_stillness`
+0.945. A rollout of `model_300` (1024 episodes, full difficulty) shows what it learned:
+
+| t (s) | Commanding open | Gripper closure | Block height above goal | Block sideways off goal |
+|---|---|---|---|---|
+| 0.0 | 100% | 0.71 | 17.9 mm | 22.6 mm |
+| 0.1 | 100% | 0.68 | 17.0 mm | 12.3 mm |
+| 0.2 | 99% | 0.50 | 0.1 mm | 7.7 mm |
+| 0.5 | 99% | 0.00 | 0.0 | 6.9 mm |
+
+It commands open on the first step and swings the block toward the goal at nearly full action
+while the fingers open (0.5 s), and the block falls about 18 mm onto the supports, 7 mm off
+centre: 64% end within 1 cm and 10 deg, 9% drop, 2% topple. The stillness score is taken when the
+opening is commanded, and the held block is still then, so a drop from the hover scored about 1.
+
+**Fix (`release_bridge_wide_10hz_close_wxai.json`, the smooth task plus two options):**
+- `release_scale_by_closeness`: each opening is scored stillness × closeness, with closeness
+  `place`'s kernel on the block's pose when the opening is commanded:
+  1 − tanh(`place_pos_scale`·d_pos + `place_rot_scale`·d_rot) (30 per m, 2 per rad), d_pos the
+  distance and d_rot the angle to the nearest symmetric goal. The episode keeps its lowest score
+  (`release_quality`, which `released` and `retreat` multiply by). Closeness is 0.94 at 2 mm,
+  0.85 at 5 mm, 0.71 at 1 cm, 0.51 at 18 mm and 0.26 at 32 mm; 0.93 at 2 deg and 0.66 at 10 deg.
+  Opening from the start pose (about 32 mm and 4 deg off) scores 0.20 (median; p10 0.13, p90
+  0.36), against about 1 before. Metrics: `release_quality`, `release_stillness`,
+  `release_closeness` (the lowest of each).
+- `smoothness_curriculum`: `action_rate` and `joint_vel` are multiplied by the episode's
+  curriculum difficulty, so they start at 0 and reach full weight as `released_frac` passes 0.4
+  stage by stage (the pose noise and DR ramp with the same difficulty). Requires the curriculum.
+
 ## Open items
 
-- Train `release_bridge_wide_10hz_wxai.json` / `release_bridge_wide_10hz_smooth_wxai.json`;
-  compare `released_frac`, `release_stillness`, `gripper_switches` and the shake measures above.
+- Train `release_bridge_wide_10hz_close_wxai.json` (16 steps per iteration, `gamma` 0.98,
+  `lam` 0.9); check that the block is lowered before the fingers open, and compare
+  `released_frac`, `release_quality`, `gripper_switches` and the shake measures above.
+- Recheck the small-action response: in `round2` the policy moved the TCP about 10 mm per 0.1 s
+  step at near-full action, more than the constant-action test above suggests.
 - Real side: the release observation layout (`RELEASE_TERMS`: drop `object_pose`, add the
   clipped last arm action) for checkpoints trained after the observation change.
 - Real side: a per-option control rate in the session, so the 10 Hz release can follow the 20 Hz

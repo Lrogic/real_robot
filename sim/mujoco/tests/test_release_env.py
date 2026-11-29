@@ -266,6 +266,52 @@ def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
   env.close()
 
 
+def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
+  """With release_scale_by_closeness, each opening's score is stillness x closeness to the goal
+  (place's kernel), and released uses the episode's lowest score."""
+  env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True, release_scale_by_closeness=True)
+  grip = env.action_manager.get_term("gripper")
+  goal = env.command_manager.get_term("release_goal")
+  obj = env.scene["jenga"]
+  assert {"release_closeness", "release_quality"} <= set(env.metrics_manager.active_terms)
+  dim = env.action_manager.total_action_dim
+  env.reset()
+  hold = torch.zeros(env.num_envs, dim, device=DEVICE); hold[:, -1] = -1.0
+  for _ in range(15):
+    env.step(hold)
+  # The state the opening is scored on.
+  d_pos = torch.linalg.norm(obj.data.root_link_pos_w - goal.goal_pos, dim=-1)
+  d_rot = placement.symmetric_rotation_distance(goal.goal_quat, obj.data.root_link_quat_w, goal.cfg.symmetry)
+  opened = hold.clone(); opened[:, -1] = 1.0
+  env.step(opened)
+  task = load_release_task_config(TASK)
+  expected = 1.0 - torch.tanh(task.place_pos_scale * d_pos + task.place_rot_scale * d_rot)
+  assert float(d_pos.min()) > 0.01  # the starts hold the block above the goal
+  assert torch.allclose(grip.release_closeness, expected, atol=1e-4)
+  assert float(grip.release_stillness.min()) > 0.9  # held still: only closeness is low
+  assert torch.allclose(grip.release_quality, grip.release_stillness * grip.release_closeness)
+  assert float(grip.release_quality.median()) < 0.5
+  env.close()
+
+
+def test_smoothness_curriculum_scales_the_penalties_by_difficulty(tmp_path, dataset):
+  values = {}
+  for d in (0.0, 1.0):
+    env = _env(tmp_path, dataset, num_envs=8, w_joint_vel=-1.0, w_action_rate=-0.5, smoothness_curriculum=True,
+               **{"curriculum.initial_difficulty": d})
+    dim = env.action_manager.total_action_dim
+    move = torch.zeros(env.num_envs, dim, device=DEVICE); move[:, 2] = -1.0; move[:, -1] = -1.0
+    env.reset()
+    for _ in range(3):
+      env.step(move)
+    jv, ar = (env.reward_manager.get_term_cfg(n) for n in ("joint_vel", "action_rate"))
+    raw = torch.sum(env.scene["robot"].data.joint_vel[:, :6] ** 2, dim=1)
+    values[d] = (jv.func(env, **jv.params), raw, ar.params["by_difficulty"])
+    env.close()
+  assert torch.all(values[0.0][0] == 0.0) and values[0.0][2]
+  assert torch.allclose(values[1.0][0], values[1.0][1]) and float(values[1.0][1].min()) > 0.0
+
+
 def test_joint_vel_penalty_is_the_arm_joints_squared_speed(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=8, w_joint_vel=-1.0)
   cfg = env.reward_manager.get_term_cfg("joint_vel")
@@ -306,9 +352,30 @@ def test_actor_observations_and_clipped_action_rate(tmp_path, dataset):
   env.close()
 
 
+def test_released_frac_sums_the_unscaled_released_value(tmp_path, dataset):
+  from tabletop_sim.tasks.release.mdp import metrics
+  env = _env(tmp_path, dataset, num_envs=8, release_scale_by_stillness=True)
+  mm = env.metrics_manager
+  cfg = mm._term_cfgs[mm.active_terms.index("released_frac")]
+  assert "stillness_action_name" not in cfg.params  # no opening score in the metric
+  dim = env.action_manager.total_action_dim
+  a = torch.zeros(env.num_envs, dim, device=DEVICE); a[:, -1] = 1.0
+  env.reset()
+  for _ in range(5):
+    env.step(a)
+  expected = rewards.released(env, **cfg.params) / env.max_episode_length
+  assert torch.allclose(metrics.released_fraction(env, **cfg.params), expected)
+  env.close()
+
+
 def test_stillness_scaling_off_leaves_released_unchanged(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=4)
-  assert "stillness_action_name" not in env.reward_manager.get_term_cfg("released").params
+  params = env.reward_manager.get_term_cfg("released").params
+  assert "stillness_action_name" not in params
+  # The current stillness inside released uses the task's opening scales (11 per m/s, 0.5 per rad/s).
+  task = load_release_task_config(TASK)
+  assert (params["stillness_speed_scale"], params["stillness_spin_scale"]) == (
+    task.release_stillness_speed_scale, task.release_stillness_spin_scale)
   assert "release_stillness" not in env.metrics_manager.active_terms
   assert "joint_vel" not in env.reward_manager.active_terms
   assert "action_rate" not in env.reward_manager.active_terms
