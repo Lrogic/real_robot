@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from tabletop_sim.tasks.grasp.mdp.actions import GripperAction, GripperActionCfg
+from tabletop_sim.tasks.grasp.mdp import curriculum
 from tabletop_sim.tasks.release.mdp import placement
 from tabletop_sim.tasks.release.mdp.task_state import stillness_from_speeds
 
@@ -36,6 +37,8 @@ class HeldGripperActionCfg(GripperActionCfg):
   ``place``'s kernel."""
   closeness_pos_scale: float = 30.0
   closeness_rot_scale: float = 2.0
+  stillness_by_difficulty: bool = False
+  """Score = closeness x (1 - d x (1 - stillness)), d the episode's curriculum difficulty."""
 
   def build(self, env: ManagerBasedRlEnv) -> HeldGripperAction:
     if self.mode not in ("binary", "absolute", "delta"):
@@ -54,7 +57,8 @@ class HeldGripperAction(GripperAction):
 
   With ``stillness_object`` set, every step whose command switches to open is
   scored when the command is processed (the state the policy acted on):
-  stillness, times closeness to the goal with ``closeness_command``. Per
+  stillness (blended in by curriculum difficulty with ``stillness_by_difficulty``),
+  times closeness to the goal with ``closeness_command``. Per
   env, ``release_quality`` keeps the lowest score over the episode's openings
   (the reward uses it); ``release_stillness`` and ``release_closeness`` keep the
   lowest of each factor, for logging. All are 1 at the start of an episode.
@@ -89,7 +93,11 @@ class HeldGripperAction(GripperAction):
         d_pos = torch.linalg.norm(data.root_link_pos_w - goal.goal_pos, dim=-1)  # type: ignore[attr-defined]
         d_rot = placement.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
         c = 1.0 - torch.tanh(self.cfg.closeness_pos_scale * d_pos + self.cfg.closeness_rot_scale * d_rot)
-      for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, s * c)):
+      s_term = s
+      if self.cfg.stillness_by_difficulty:
+        d = curriculum.episode_difficulty(self._env)
+        s_term = 1.0 - d * (1.0 - s)
+      for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, s_term * c)):
         buf[:] = torch.where(opened, torch.minimum(v, buf), buf)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:

@@ -155,14 +155,9 @@ def _observations(task: ReleaseTaskConfig, ent: grasp_cfg._Entities) -> dict[str
   }
 
 
-def _released_params(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, scaled: bool = True) -> dict:
-  """Params of ``released``. ``scaled`` adds the stillness-at-release factor when the task
-  enables it (rewards); metrics pass ``scaled=False`` to count releases as they are."""
-  extra = (
-    {"stillness_action_name": GRIPPER_ACTION_NAME} if scaled and task.release_scale_by_stillness else {}
-  )
+def _let_go_params(task: ReleaseTaskConfig, ent: grasp_cfg._Entities) -> dict:
+  """Params of ``let_go_at_goal`` (placed, fingers clear, gripper open)."""
   return {
-    **extra,
     "command_name": COMMAND_NAME,
     "object_cfg": ent.object(),
     "pos_tol": task.release_pos_tol,
@@ -172,6 +167,18 @@ def _released_params(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, scaled: 
     "open_pos": ent.emb.gripper_open,
     "closed_pos": ent.emb.gripper_closed,
     "max_closure": task.release_max_closure,
+  }
+
+
+def _released_params(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, scaled: bool = True) -> dict:
+  """Params of ``released``. ``scaled`` adds the stillness-at-release factor when the task
+  enables it (rewards); metrics pass ``scaled=False`` to count releases as they are."""
+  extra = (
+    {"stillness_action_name": GRIPPER_ACTION_NAME} if scaled and task.release_scale_by_stillness else {}
+  )
+  return {
+    **extra,
+    **_let_go_params(task, ent),
     # The same scales as the stillness scored at an opening (HeldGripperAction).
     "stillness_speed_scale": task.release_stillness_speed_scale,
     "stillness_spin_scale": task.release_stillness_spin_scale,
@@ -197,7 +204,7 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
     "retreat": RewardTermCfg(
       func=r.retreat,
       weight=task.w_retreat / n,
-      params={"tcp_cfg": ent.tcp(), "retreat_height": task.retreat_height, **_released_params(task, ent)},
+      params={"tcp_cfg": ent.tcp(), "retreat_height": task.retreat_height, **_let_go_params(task, ent)},
     ),
     "robot_collision": RewardTermCfg(
       func=r.robot_collision,
@@ -476,9 +483,11 @@ def make_release_env_cfg_from_configs(
   if task.release_scale_by_stillness and task.release_scale_by_closeness:
     stillness |= {
       "closeness_command": COMMAND_NAME,
-      "closeness_pos_scale": task.place_pos_scale,
-      "closeness_rot_scale": task.place_rot_scale,
+      "closeness_pos_scale": task.release_closeness_pos_scale,
+      "closeness_rot_scale": task.release_closeness_rot_scale,
     }
+  if task.release_scale_by_stillness and task.release_stillness_curriculum:
+    stillness["stillness_by_difficulty"] = True
   actions[GRIPPER_ACTION_NAME] = mdp.HeldGripperActionCfg.from_grasp(actions[GRIPPER_ACTION_NAME], **stillness)  # type: ignore[arg-type]
 
   return ManagerBasedRlEnvCfg(

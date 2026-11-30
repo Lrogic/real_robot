@@ -46,10 +46,8 @@ def released(
   ``stillness_spin_scale`` per rad/s). With ``stillness_action_name``, also times the
   lowest opening score of the episode (``HeldGripperAction.release_quality``: stillness, times
   closeness to the goal when configured)."""
-  ok = (
-    task_state.is_placed(env, command_name, object_cfg, pos_tol, rot_tol_deg)
-    & task_state.fingers_clear(env, sensor_names)
-    & task_state.gripper_open(env, gripper_cfg, open_pos, closed_pos, max_closure)
+  ok = let_go_at_goal(
+    env, command_name, object_cfg, pos_tol, rot_tol_deg, sensor_names, gripper_cfg, open_pos, closed_pos, max_closure
   )
   out = ok.float() * task_state.stillness(env, object_cfg, stillness_speed_scale, stillness_spin_scale)
   if stillness_action_name is not None:
@@ -57,18 +55,40 @@ def released(
   return out
 
 
+def let_go_at_goal(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  object_cfg: SceneEntityCfg,
+  pos_tol: float,
+  rot_tol_deg: float,
+  sensor_names: tuple[str, ...],
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
+) -> torch.Tensor:
+  """Bool: placed within the tolerances, no finger touching the object, gripper open."""
+  return (
+    task_state.is_placed(env, command_name, object_cfg, pos_tol, rot_tol_deg)
+    & task_state.fingers_clear(env, sensor_names)
+    & task_state.gripper_open(env, gripper_cfg, open_pos, closed_pos, max_closure)
+  )
+
+
 def retreat(
   env: ManagerBasedRlEnv,
   tcp_cfg: SceneEntityCfg,
   retreat_height: float,
-  **released_params,
+  **gate_params,
 ) -> torch.Tensor:
-  """``released`` times how far (as a fraction of ``retreat_height``, capped at
-  1) the TCP has risen above the object's centre."""
+  """In [0, 1]: how far the TCP has risen above the object's centre (as a fraction of
+  ``retreat_height``, capped at 1), while the object is placed and let go
+  (``let_go_at_goal``). Independent of ``released``'s stillness and opening score:
+  place and released reward placing and letting go well, retreat backing away after."""
   tcp_pos, _ = grasp_state.tcp_pose_w(env, tcp_cfg)
-  obj_pos, _ = grasp_state.object_pose_w(env, released_params["object_cfg"])
+  obj_pos, _ = grasp_state.object_pose_w(env, gate_params["object_cfg"])
   lift = ((tcp_pos[:, 2] - obj_pos[:, 2]) / retreat_height).clamp(0.0, 1.0)
-  return released(env, **released_params) * lift
+  return let_go_at_goal(env, **gate_params).float() * lift
 
 
 def robot_collision(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:

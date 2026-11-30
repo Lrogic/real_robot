@@ -37,7 +37,8 @@ start states from `scripts/generate_release_starts.py`. Configs: `configs/releas
   placement or start settings, scene or size scales. Datasets live in `sim/mujoco/data/release_starts/`
   (git-ignored).
 - **Rewards.** `place` (closeness to the goal), `released` (within tolerance, no finger contact,
-  gripper open, block still), `retreat` (`released` times how far the TCP has risen), and
+  gripper open, block still), `retreat` (how far the TCP has risen, while the block is placed
+  and let go; since 2026-11-29 independent of `released`'s stillness and release score), and
   penalties for robot contact with the table or supports, disturbing the supports, ending the
   episode (block dropped or support toppled), arm speed and joint limits, and `release_moving`.
   With `release_scale_by_stillness`, `released` and `retreat` are also multiplied by the block's
@@ -569,7 +570,7 @@ opening is commanded, and the held block is still then, so a drop from the hover
   `place`'s kernel on the block's pose when the opening is commanded:
   1 − tanh(`place_pos_scale`·d_pos + `place_rot_scale`·d_rot) (30 per m, 2 per rad), d_pos the
   distance and d_rot the angle to the nearest symmetric goal. The episode keeps its lowest score
-  (`release_quality`, which `released` and `retreat` multiply by). Closeness is 0.94 at 2 mm,
+  (`release_quality`, which `released` multiplies by). Closeness is 0.94 at 2 mm,
   0.85 at 5 mm, 0.71 at 1 cm, 0.51 at 18 mm and 0.26 at 32 mm; 0.93 at 2 deg and 0.66 at 10 deg.
   Opening from the start pose (about 32 mm and 4 deg off) scores 0.20 (median; p10 0.13, p90
   0.36), against about 1 before. Metrics: `release_quality`, `release_stillness`,
@@ -577,6 +578,49 @@ opening is commanded, and the held block is still then, so a drop from the hover
 - `smoothness_curriculum`: `action_rate` and `joint_vel` are multiplied by the episode's
   curriculum difficulty, so they start at 0 and reach full weight as `released_frac` passes 0.4
   stage by stage (the pose noise and DR ramp with the same difficulty). Requires the curriculum.
+
+### `close` and `close_stronger_release`: opening early into the gripper's delay
+
+`release_bridge_wide_10hz_close` (`model_500`) and `..._close_stronger_release` (`w_released` 5;
+`model_200`) place well (2% drops, final error about 6 mm) but `release_quality` stays at about
+0.1. The policy commands open about 0.2 s in, with the block 16 mm above the goal and moving at
+0.1 m/s (stillness 0.15, closeness 0.35), and pushes down at near-full action (median z action
+−0.9, half the episodes at −1) while the fingers open over the next 0.3 s; the last 12 mm is a
+fall. It opens once per episode.
+
+**The arm cannot lower the held block.** From the start states a held full-down action moves
+the TCP down about 1 mm per 0.1 s step, stalling at about 4 mm; after 0.7 s the TCP rises and
+swings sideways (+176 mm x, +56 mm z and a 52 deg tool turn after 3 s). The IK is well
+conditioned (smallest singular value 0.15; one solve achieves 93% of 1 mm down; damping 0.01 or
+orientation weight 0.3 change little). The shoulder's share of a vertical move is 0.35 mrad per
+mm, so its lag stays under the 14 mrad its 1.85 Nm dry friction needs; the elbow (1.92 Nm)
+creeps; the wrist pitch (0.1 Nm) follows every 2 ms re-solve and turns the tool about 1.8 deg per
+step, and the step re-anchors at the turned pose, so the drift is never undone. Held full-down
+for 1 s: current 2.3 mm; friction ×0.5, 15.3 mm; friction 0, 17.1 mm; goal interpolation off,
+21.7 mm; 2× action scale, 10.4 mm. The real arm is slow too: under a saturated z action the TCP
+moves −2.6 mm per 50 ms down and +1.5 mm up (sim −1.0 / +0.3), against 10 mm commanded. Not
+fixed; candidates are a higher IK orientation weight and keeping the goal across steps.
+
+### `release_bridge_wide_10hz_ramp_wxai.json`: closeness first, stillness by curriculum
+
+The close task (with `w_released` 5, `place` 30 and 2) plus:
+- `release_stillness_curriculum`: each opening's score is closeness × (1 − d × (1 − stillness)),
+  d the episode's curriculum difficulty (fixed at the episode's start), kept as the episode's
+  lowest. At d = 0 only closeness counts; at d = 1 the full product. `release_stillness` logs
+  the raw stillness, `release_quality` the blended score.
+- Closeness keeps `place`'s kernel (`release_closeness_pos_scale` 30, `_rot_scale` 2). A 60 per m
+  kernel was considered and dropped: it is flat where the starts begin (0.04 and a slope of 5 per
+  m at 32 mm, against 0.26 and 13).
+- `ee_pos_scale` 0.02 and `ee_rot_scale` 0.1 (twice the close task's): a held full-down action
+  now lowers the TCP 4 mm in the first 0.1 s and 14 mm by 0.5 s, the block to about 5 mm above
+  the goal (closeness 0.85), against about 4 mm in total before. Held past about 0.7 s, the drift
+  still takes over and the TCP swings up (+160 mm at 3 s), so the policy has to stop pushing in
+  time. Top speed 200 mm/s and 57 deg/s.
+- `episode_steps` 150 (15 s at 10 Hz), so a good release has longer to pay.
+- `retreat` no longer multiplies by `released` (all release tasks): it is the TCP's rise
+  (up to 5 cm) while the block is within tolerance, no finger touches it and the gripper is
+  open.
+- The block's current stillness inside `released` is unchanged (11 and 0.5).
 
 ## Open items
 

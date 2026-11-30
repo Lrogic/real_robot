@@ -374,10 +374,19 @@ class ReleaseTaskConfig:
   is scored leniently (midpoint about 1.1 rad/s)."""
   release_scale_by_closeness: bool = False
   """With ``release_scale_by_stillness``, also score each opening by how close the object is
-  to the goal then, with ``place``'s kernel: closeness = 1 - tanh(place_pos_scale * d_pos +
-  place_rot_scale * d_rot), d_pos the distance and d_rot the angle to the nearest symmetric
-  goal. The opening's score is stillness x closeness and the episode keeps its lowest, so
-  letting go away from the goal caps the release reward."""
+  to the goal then (``release_closeness_pos_scale`` / ``_rot_scale``). The opening's score is
+  stillness x closeness and the episode keeps its lowest, so letting go away from the goal
+  caps the release reward."""
+  release_stillness_curriculum: bool = False
+  """Blend the stillness factor of each opening's score in with the episode's curriculum
+  difficulty d: score = closeness x (1 - d x (1 - stillness)). At d = 0 only closeness counts,
+  at d = 1 the full product. Needs ``curriculum.enabled``."""
+  release_closeness_pos_scale: float = 30.0
+  """1/m. Closeness at an opening: 1 - tanh(pos_scale x d_pos + rot_scale x d_rot), d_pos and
+  d_rot the distance and angle to the nearest symmetric goal (``place``'s kernel form, with its
+  own scales)."""
+  release_closeness_rot_scale: float = 2.0
+  """1/rad, see ``release_closeness_pos_scale``."""
   smoothness_curriculum: bool = False
   """Multiply ``w_joint_vel`` and ``w_action_rate`` by the episode's curriculum difficulty, so
   the smoothness penalties start at 0 and reach full weight with the curriculum. Needs
@@ -450,14 +459,17 @@ class ReleaseTaskConfig:
       "place_rot_scale",
       "release_stillness_speed_scale",
       "release_stillness_spin_scale",
+      "release_closeness_pos_scale",
+      "release_closeness_rot_scale",
       "disturb_pos_scale",
       "disturb_rot_scale",
     ):
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"task.{name} must be finite and nonnegative, got {value}")
-    if self.smoothness_curriculum and not self.curriculum.enabled:
-      raise ConfigError("task.smoothness_curriculum needs curriculum.enabled (difficulty is 0 without it)")
+    for name in ("smoothness_curriculum", "release_stillness_curriculum"):
+      if getattr(self, name) and not self.curriculum.enabled:
+        raise ConfigError(f"task.{name} needs curriculum.enabled (difficulty is 0 without it)")
     for name in (
       "release_pos_tol",
       "release_rot_tol_deg",
@@ -530,6 +542,7 @@ class ReleaseTaskConfig:
         "include_is_grasped_obs",
         "release_scale_by_stillness",
         "release_scale_by_closeness",
+        "release_stillness_curriculum",
         "smoothness_curriculum",
       ):
         kwargs[f.name] = bool(value)

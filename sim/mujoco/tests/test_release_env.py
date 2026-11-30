@@ -250,7 +250,8 @@ def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
     return grip.release_stillness.clone(), hold, opened
 
   still, _, _ = open_after([0.0] * 6)
-  assert float(still.min()) > 0.95
+  # Held still for 15 steps: about at rest (a block can still settle a few mm/s after the reset).
+  assert float(still.median()) > 0.95 and float(still.min()) > 0.9
   moving, hold, opened = open_after([0.0, 0.0, -1.0, 0.0, 0.0, 1.0])  # descend and turn at full speed
   assert float(moving.median()) < 0.5
   # The rewards are the unscaled ones times the recorded value.
@@ -285,12 +286,54 @@ def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
   opened = hold.clone(); opened[:, -1] = 1.0
   env.step(opened)
   task = load_release_task_config(TASK)
-  expected = 1.0 - torch.tanh(task.place_pos_scale * d_pos + task.place_rot_scale * d_rot)
+  expected = 1.0 - torch.tanh(task.release_closeness_pos_scale * d_pos + task.release_closeness_rot_scale * d_rot)
   assert float(d_pos.min()) > 0.01  # the starts hold the block above the goal
   assert torch.allclose(grip.release_closeness, expected, atol=1e-4)
   assert float(grip.release_stillness.min()) > 0.9  # held still: only closeness is low
   assert torch.allclose(grip.release_quality, grip.release_stillness * grip.release_closeness)
   assert float(grip.release_quality.median()) < 0.5
+  env.close()
+
+
+def test_release_stillness_curriculum_blends_stillness_in_by_difficulty(tmp_path, dataset):
+  """score = closeness x (1 - d x (1 - stillness)): closeness alone at d = 0, the product at d = 1."""
+  for d in (0.0, 1.0):
+    env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True, release_scale_by_closeness=True,
+               release_stillness_curriculum=True, **{"curriculum.initial_difficulty": d})
+    grip = env.action_manager.get_term("gripper")
+    dim = env.action_manager.total_action_dim
+    env.reset()
+    move = torch.zeros(env.num_envs, dim, device=DEVICE); move[:, -1] = -1.0
+    for _ in range(10):
+      env.step(move)
+    move[:, :6] = torch.tensor([0.0, 0.0, -1.0, 0.0, 0.0, 1.0], device=DEVICE)  # move while held
+    for _ in range(3):
+      env.step(move)
+    opened = move.clone(); opened[:, -1] = 1.0
+    env.step(opened)
+    s, c, q = grip.release_stillness, grip.release_closeness, grip.release_quality
+    assert float(s.median()) < 0.9  # the opening happened while moving
+    expected = c if d == 0.0 else s * c
+    assert torch.allclose(q, expected, atol=1e-6), d
+    env.close()
+
+
+def test_retreat_ignores_the_release_score(tmp_path, dataset):
+  """retreat = lift x (placed, fingers clear, gripper open), not released x lift."""
+  env = _env(tmp_path, dataset, num_envs=8, release_scale_by_stillness=True, release_scale_by_closeness=True)
+  cfg = env.reward_manager.get_term_cfg("retreat")
+  assert "stillness_action_name" not in cfg.params and "stillness_speed_scale" not in cfg.params
+  dim = env.action_manager.total_action_dim
+  a = torch.zeros(env.num_envs, dim, device=DEVICE); a[:, -1] = 1.0
+  env.reset()
+  for _ in range(5):
+    env.step(a)
+  params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height")}
+  tcp_pos, _ = task_state.tcp_pose_w(env, cfg.params["tcp_cfg"])
+  obj_z = env.scene["jenga"].data.root_link_pos_w[:, 2]
+  lift = ((tcp_pos[:, 2] - obj_z) / cfg.params["retreat_height"]).clamp(0.0, 1.0)
+  expected = rewards.let_go_at_goal(env, **params).float() * lift
+  assert torch.allclose(rewards.retreat(env, **cfg.params), expected)
   env.close()
 
 

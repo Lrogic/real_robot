@@ -82,6 +82,9 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
     (lambda d: d.update(w_action_rate=0.5), "w_action_rate"),
     (lambda d: (d.update(smoothness_curriculum=True), d["curriculum"].update(enabled=False)), "smoothness_curriculum"),
+    (lambda d: (d.update(release_stillness_curriculum=True), d["curriculum"].update(enabled=False)),
+     "release_stillness_curriculum"),
+    (lambda d: d.update(release_closeness_pos_scale=-1.0), "release_closeness_pos_scale"),
     (lambda d: d.update(release_stillness_spin_scale=-0.5), "release_stillness_spin_scale"),
   ],
 )
@@ -194,6 +197,7 @@ def test_stillness_scaling_is_off_except_in_the_wide_bridge():
     "release_bridge_wide_10hz_wxai.json",
     "release_bridge_wide_10hz_smooth_wxai.json",
     "release_bridge_wide_10hz_close_wxai.json",
+    "release_bridge_wide_10hz_ramp_wxai.json",
   )
   for path in TASKS:
     on = load_release_task_config(path).release_scale_by_stillness
@@ -215,10 +219,21 @@ def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
 def test_wide_bridge_10hz_close_adds_closeness_and_the_smoothness_curriculum():
   smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
   close = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").read_text())
-  changed = {"release_scale_by_closeness": True, "smoothness_curriculum": True}
+  changed = {"release_scale_by_closeness": True, "smoothness_curriculum": True, "w_released": 5.0}
   assert {k: close[k] for k in changed} == changed
   assert {**smooth, **changed} == close
   assert load_release_task_config(RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").curriculum.enabled
+
+
+def test_wide_bridge_10hz_ramp_blends_stillness_with_longer_episodes_and_larger_actions():
+  close = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").read_text())
+  ramp = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_ramp_wxai.json").read_text())
+  changed = {"release_stillness_curriculum": True}
+  assert {k: ramp[k] for k in changed} == changed
+  assert ramp["timing"] == {**close["timing"], "episode_steps": 150}  # 15 s at 10 Hz
+  # Twice the TCP step per action, so a saturated action moves the stuck arm more.
+  assert ramp["action"] == {**close["action"], "ee_pos_scale": 0.02, "ee_rot_scale": 0.1}
+  assert {**close, **changed, "timing": ramp["timing"], "action": ramp["action"]} == ramp
 
 
 def test_wide_bridge_10hz_smooth_adds_action_rate():
