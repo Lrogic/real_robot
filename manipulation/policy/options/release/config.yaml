@@ -17,7 +17,9 @@ policy:
   # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_flat/2026-11-27_12-16-39/model_1300.pt
   # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
   # 10 Hz, actor layout RELEASE_TERMS (last_action, no object_pose):
-  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
+  # 10 Hz, doubled action scales (ee_pos_scale 0.02, ee_rot_scale 0.1):
+  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_ramp_double_actions/2026-11-29_16-53-42/model_500.pt
 
 start:
   # The region release starts in, which transport also has to reach: the block within ball_radius
