@@ -1,9 +1,11 @@
 """Hooks that run the skills inside pipeline.tracking_loop.track_live (--manipulation grasp | sequence).
 
 The session runs a sequence of options (options/sequence.py), one at a time: --manipulation
-grasp runs [grasp]; --manipulation sequence runs [grasp, transport, release], each starting
-when the previous one succeeds (with --sequence-safe, on the ready key). A failure, or the
-last option's success, stops the arm at its measured pose.
+grasp runs [grasp]; --manipulation sequence runs [grasp, transport, release, hold], each
+starting when the previous one succeeds (with --sequence-safe, on the ready key). Success is
+checked every tick and needs success_ticks passing ticks in a row, so an option can end before
+its episode does. A failure, or the last option's success, stops the arm at its measured pose;
+hold never ends (it keeps the last target until the episode key or kill).
 
 Each tracking-loop iteration calls before_recovery() after FoundationPose, then
 after_recovery() after SAM recovery. The tick runs in before_recovery(), so a SAM request or
@@ -55,7 +57,7 @@ from .config import ArmConfig, jsonable
 from .ik import DifferentialIK
 from .ik_arm import SimIkPolicyArm
 from .object_pose import ObjectPose
-from .options.base import RUNNING, OptionStep, TickContext
+from .options.base import RUNNING, OptionStep, PolicyOption, TickContext
 from .options.goal import ReleaseGoal
 from .options.grasp.config import GraspConfig
 from .options.grasp.option import GraspOption
@@ -84,6 +86,12 @@ class TickSchedule:
     def __init__(self, hz: float):
         self.period = 1.0 / hz
         self.next_due: Optional[float] = None
+
+    def set_period(self, period: float) -> None:
+        """A new rate from the last tick on: the next tick is one new period after it."""
+        if self.next_due is not None and abs(period - self.period) > 1e-12:
+            self.next_due += period - self.period
+        self.period = period
 
     def due(self, now: float):
         """(due, overrun) for a loop iteration at monotonic time now."""
@@ -133,6 +141,7 @@ class PolicySession:
         self._K = None
         self._tracker = None
         self._ctx: Optional[TickContext] = None
+        self._last_target = None          # the last target sent (or shadow would-be sent) this sequence
         self._step: Optional[OptionStep] = None
         self._robot = None
         self._decision: Optional[ctl.Decision] = None
@@ -151,14 +160,16 @@ class PolicySession:
         self.log.event("start", **info)
         print(__doc__)
         c, k = self.cfg.control, self.cfg.sim_ik
-        ramp = (f", interpolated from the start TCP over {1000 * self.control.step_time_s:g} ms"
-                if k.interpolate_goal else "")
+        ramp = (", interpolated from the start TCP over one step" if k.interpolate_goal else "")
         goals = (f"goals tracked by the training IK at {k.inner_hz:g} Hz (training {1.0 / self.grasp.sim_dt:g} Hz), "
                  f"joint goal time {1000 * k.goal_time_s:g} ms{ramp}" if self.ik is not None
-                 else f"goals over {1000 * self.control.goal_time_s:.0f} ms")
+                 else "Cartesian goals over one step" if c.driver_goal_time_s is None
+                 else f"goals over {1000 * c.driver_goal_time_s:.0f} ms")
         safe = " (safe: the ready key starts each next option)" if self.sequence.safe else ""
+        rates = ", ".join(f"{o.name} {o.control_hz:g} Hz" for o in self.sequence.options)
+        slow = f" (slow: each / {c.slow_time_dilation:g})" if c.mode == "slow" else ""
         print(f"Options {' -> '.join(self.sequence.names)}{safe}; control mode {c.mode.upper()}, ticks at "
-              f"{1.0 / self.control.tick_period_s:g} Hz, {goals}. "
+              f"{rates}{slow}, {goals}. "
               f"Logging: {self.log.path if self.log.enabled else 'off (--manipulation-logging)'}")
         if self.goal is not None:
             print(f"[policy] {self.goal.message}")
@@ -222,9 +233,11 @@ class PolicySession:
         ctx = TickContext(robot=robot, T_raw=T_raw, choice=choice, reference=reference, trust=trust,
                           frame_number=timing.frame_number, now=tick_at,
                           T_compose=self._compose_tcp(robot), pose=self.pose,
-                          T_base_goal=self.goal.T_base_goal if self.goal is not None and self.goal.ready else None)
+                          T_base_goal=self.goal.T_base_goal if self.goal is not None and self.goal.ready else None,
+                          last_target=self._last_target)
         option = self.sequence.current if self.sequence.phase != IDLE else None
         step, events = self.sequence.tick(ctx)
+        self._sync_rate()      # an option started on this tick sends its first step at its own rate
         for event in events:
             self._emit(event, frame_number=timing.frame_number)
         if step is not None and step.status != RUNNING:
@@ -252,6 +265,7 @@ class PolicySession:
         reached_send = target is not None and (sent or (self.control.shadow and self.control.state == ctl.RUNNING))
         if reached_send:
             self.sequence.stepped(target)
+            self._last_target = target
         self._emit_control(timing.frame_number)
         build_s = time.monotonic() - tick_at
         self._ctx, self._step, self._robot, self._decision = ctx, step, robot, decision
@@ -277,6 +291,7 @@ class PolicySession:
             "option_record": s.record,
             "robot": None if robot is None else robot.to_json(),
             "control_mode": self.control.mode, "control_state": self.control.state,
+            "tick_hz": 1.0 / self.control.tick_period_s,   # the rate to the next tick (the next option's at a switch)
             "action_raw": _list(s.raw_action),
             "action_clipped": None if target is None else target.clipped.tolist(),
             "target_tcp": _pose7(None if target is None else target.T_base_target),
@@ -423,6 +438,7 @@ class PolicySession:
             if self._ctx is None:
                 return
             problem, events = self.sequence.try_start(self._ctx)
+            self._sync_rate()
             for event in events:
                 self._emit(event)
             if problem is not None:
@@ -434,6 +450,16 @@ class PolicySession:
     def _end_sequence(self, reason: str) -> None:
         for event in self.sequence.end(reason):
             self._emit(event)
+        self._sync_rate()
+
+    def _sync_rate(self) -> None:
+        """Tick at the current option's rate (the first option's while idle)."""
+        option = self.sequence.current if self.sequence.phase != IDLE else self.sequence.options[0]
+        if abs(1.0 / option.control_hz - self.control.control_period_s) > 1e-12:
+            self.control.set_control_hz(option.control_hz)
+            self._emit({"event": "control_rate", "option": option.name, "control_hz": option.control_hz,
+                        "tick_hz": 1.0 / self.control.tick_period_s})
+        self.schedule.set_period(self.control.tick_period_s)
 
     def _episode_key(self) -> None:
         if self.control.state in (ctl.GRAVITY, ctl.HOLDING) and self.goal is not None and not self.goal.ready:
@@ -461,6 +487,7 @@ class PolicySession:
 
     def _arm_sequence(self) -> None:
         self.pose.reset()
+        self._last_target = None
         self._emit(self.sequence.arm())
 
     def _check_ready(self, robot) -> None:
@@ -618,8 +645,9 @@ def build_options(cfg: ArmConfig, grasp_cfg: GraspConfig, mode: str, control: ct
     goal = None
     if mode == "sequence":
         from .options.release.config import ReleaseConfig
-        from .options.release.observations import RELEASE_TERMS
+        from .options.release.observations import release_layout
         from .options.release.option import ReleaseOption
+        from .options.hold.option import HoldOption
         from .options.transport.option import TransportConfig, TransportOption
 
         for name in ("transport", "release"):
@@ -627,14 +655,32 @@ def build_options(cfg: ArmConfig, grasp_cfg: GraspConfig, mode: str, control: ct
                 raise ValueError(f"{cfg.path}: options.{name} is not set")
         release_cfg = ReleaseConfig.load(cfg)
         release_cfg.check_matches(grasp_cfg)
-        release_actor = _load_actor(release_cfg, RELEASE_TERMS, "release")
+        if release_cfg.checkpoint is None:
+            raise ValueError(f"{release_cfg.path}: policy.checkpoint is not set")
+        release_terms = release_layout(release_cfg.checkpoint)
+        release_actor = _load_actor(release_cfg, release_terms, "release")
         _warn_interpolation(release_actor, cfg, "release")
         transport_cfg = TransportConfig.load(cfg.options["transport"])
-        options += [TransportOption(transport_cfg, control.step_time_s, cfg.gripper_closed, release_cfg.start_problem),
-                    ReleaseOption(release_cfg, release_actor, cfg.control.action_scale)]
-        described.update(transport=jsonable(transport_cfg), release=release_cfg.describe())
-        actors["release"] = release_actor.info
+        # Transport and hold have no trained rate: they tick at grasp's.
+        base_hz = grasp_cfg.control_hz
+        options += [TransportOption(transport_cfg, control.step_time_s, cfg.gripper_closed, release_cfg.start_problem,
+                                    control_hz=base_hz),
+                    ReleaseOption(release_cfg, release_actor, cfg.control.action_scale, release_terms),
+                    HoldOption(control_hz=base_hz)]
+        described.update(transport=jsonable(transport_cfg), release=release_cfg.describe(), hold={"name": "hold"})
+        actors["release"] = {**release_actor.info, "terms": [n for n, _ in release_terms]}
         goal = ReleaseGoal(Path(save_path) / cfg.goal_file, pick_goal)
+    rates = {o.name: o.control_hz for o in options}
+    if len(set(rates.values())) > 1:
+        print("WARNING: the options run at different control rates: "
+              + ", ".join(f"{n} {hz:g} Hz" for n, hz in rates.items())
+              + ". The tick rate, step time and goal time switch when each option starts.")
+    # Each policy option scales its actions by its own task's ee_pos_scale / ee_rot_scale.
+    scales = {o.name: (o.cfg.ee_pos_scale, o.cfg.ee_rot_scale) for o in options if isinstance(o, PolicyOption)}
+    if len(set(scales.values())) > 1:
+        print("WARNING: the policy options have different action scales: "
+              + ", ".join(f"{n} {1000 * p:g} mm / {r:g} rad" for n, (p, r) in scales.items())
+              + ". Each option uses its own when it runs.")
     return options, goal, described, actors
 
 

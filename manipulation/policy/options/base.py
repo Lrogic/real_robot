@@ -5,6 +5,10 @@ then runs one tick at a time (tick() returns an OptionStep), and ends with SUCCE
 The session runs one option at a time (options/sequence.py) and sends each step's target
 through the command gate. stepped() tells the option that the target was sent (or would have
 been, in shadow mode): episodes count sent steps, so holds do not use up an episode.
+
+An option's success check must pass on success_ticks consecutive ticks with a usable pose
+(SuccessStreak): an untrusted tick neither counts nor breaks the streak, a failing check
+resets it.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ class TickContext:
     T_compose: Optional[np.ndarray]       # TCP the actions are composed on (sim IK: model TCP)
     pose: ObjectPose
     T_base_goal: Optional[np.ndarray] = None   # the release goal, when picked
+    last_target: Optional[EeTarget] = None     # the last target sent this sequence (shadow: would-be sent)
 
     @property
     def T_obj(self) -> Optional[np.ndarray]:
@@ -63,6 +68,7 @@ class OptionStep:
 
 class Option:
     name = "option"
+    control_hz: float = 20.0      # the rate this option ticks at (a policy: its task's control_hz)
 
     def start(self, ctx: TickContext) -> Optional[str]:
         raise NotImplementedError
@@ -84,17 +90,35 @@ class Option:
         return None
 
 
+class SuccessStreak:
+    """Counts consecutive passing success checks; done once `needed` in a row have passed."""
+
+    def __init__(self, needed: int):
+        if needed < 1:
+            raise ValueError("success_ticks must be >= 1")
+        self.needed, self.count = int(needed), 0
+
+    def reset(self) -> None:
+        self.count = 0
+
+    def update(self, ok: bool) -> bool:
+        self.count = self.count + 1 if ok else 0
+        return self.count >= self.needed
+
+
 class PolicyOption(Option):
     """A trained policy: observe() builds the actor vector, the actor gives a raw action and
-    ee_delta_target makes it the TCP goal, as in the sim's relative IK action. After the
-    task's episode_steps sent steps the option stops acting (the arm holds its last goal) and
-    evaluates on the first tick whose pose is not untrusted (verified or unverified_ok); if
-    the pose stays untrusted for eval_timeout_s, it fails."""
+    ee_delta_target makes it the TCP goal, as in the sim's relative IK action. Every tick with a
+    usable pose (verified or unverified_ok) checks success first; SUCCESS once it has passed on
+    cfg.success_ticks such ticks in a row, without waiting for the episode to end. FAILURE when
+    the task's episode_steps sent steps are used up without a success."""
 
     def __init__(self, cfg, actor, action_scale: float):
         self.cfg, self.actor, self.action_scale = cfg, actor, action_scale
+        self.control_hz = float(cfg.control_hz)
         self.step = 0
-        self._eval_since: Optional[float] = None
+        self.streak = SuccessStreak(cfg.success_ticks)
+        self._last_check: Optional[str] = None
 
     # Subclasses: observe -> (terms, vector or None); succeeded -> (ok, reason).
     def on_start(self, ctx: TickContext) -> Optional[str]:
@@ -114,15 +138,26 @@ class PolicyOption(Option):
             return "waiting for a trusted object pose"
         problem = self.on_start(ctx)
         if problem is None:
-            self.step, self._eval_since = 0, None
+            self.step, self._last_check = 0, None
+            self.streak.reset()
         return problem
 
     def tick(self, ctx: TickContext) -> OptionStep:
         goal, goal_from = self.goal_marker()
+        out = OptionStep(step=self.step, goal=goal, goal_from=goal_from)
+        if ctx.pose_usable:
+            ok, self._last_check = self.succeeded(ctx)
+            done = self.streak.update(ok)
+            out.record = {"success_check": bool(ok), "success_streak": self.streak.count, "check": self._last_check}
+            if done:
+                out.status, out.reason = SUCCESS, f"{self._last_check} ({self.streak.needed} ticks in a row)"
+                return out
         if self.step >= self.cfg.episode_steps:
-            return self._evaluate(ctx, goal, goal_from)
+            out.status = FAILURE
+            out.reason = f"no success in {self.cfg.episode_steps} steps (last check: {self._last_check or 'none'})"
+            return out
         terms, vector = self.observe(ctx)
-        out = OptionStep(step=self.step, terms=terms, obs=vector, goal=goal, goal_from=goal_from)
+        out.terms, out.obs = terms, vector
         if vector is None or ctx.robot is None or ctx.T_compose is None:
             out.action_error = "no robot state" if ctx.robot is None else "no observation (object pose missing)"
             return out
@@ -138,20 +173,6 @@ class PolicyOption(Option):
     def stepped(self, target: EeTarget) -> None:
         self.step += 1
 
-    def _evaluate(self, ctx: TickContext, goal, goal_from) -> OptionStep:
-        out = OptionStep(step=self.step, goal=goal, goal_from=goal_from)
-        if not ctx.pose_usable:
-            if self._eval_since is None:
-                self._eval_since = ctx.now
-            if ctx.now - self._eval_since > self.cfg.eval_timeout_s:
-                out.status = FAILURE
-                out.reason = f"object pose untrusted for {self.cfg.eval_timeout_s:g} s after the episode"
-            else:
-                out.reason = "episode done: waiting for a trusted pose to evaluate"
-            return out
-        ok, reason = self.succeeded(ctx)
-        out.status, out.reason = (SUCCESS if ok else FAILURE), reason
-        return out
-
     def status_line(self) -> Optional[str]:
-        return f"{self.name} step {min(self.step, self.cfg.episode_steps)}/{self.cfg.episode_steps}"
+        streak = f", success {self.streak.count}/{self.streak.needed}" if self.streak.count else ""
+        return f"{self.name} step {min(self.step, self.cfg.episode_steps)}/{self.cfg.episode_steps}{streak}"

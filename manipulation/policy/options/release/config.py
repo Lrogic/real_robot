@@ -14,7 +14,9 @@ from ...config import ArmConfig, SkillConfig
 class ReleaseConfig(SkillConfig):
     pos_tol: float                # release_pos_tol, m
     rot_tol_deg: float            # release_rot_tol_deg
-    eval_timeout_s: float
+    success_ticks: int            # consecutive passing ticks for success
+    max_closure: float            # release_max_closure: the gripper counts as open at or below this closure
+    clear_distance_m: float       # the TCP this far, in the block frame, from where it held the block
     # Where training episodes start (the task's start): the block within start_ball_radius of the
     # goal and at least start_min_height above it. Release starts there; transport ends there.
     start_ball_radius: float = 0.04
@@ -33,6 +35,11 @@ class ReleaseConfig(SkillConfig):
                     f"{1000 * self.start_min_height:.0f} mm above)")
         return None
 
+    def closure(self, gripper_q: float) -> float:
+        """Jaw closure as the sim's gripper_closure: 1 fully closed, 0 fully open."""
+        opening = (gripper_q - self.gripper_closed) / (self.gripper_open - self.gripper_closed)
+        return 1.0 - min(max(opening, 0.0), 1.0)
+
     @classmethod
     def load(cls, arm: ArmConfig, path: Optional[Path] = None) -> "ReleaseConfig":
         if path is None and "release" not in arm.options:
@@ -42,8 +49,11 @@ class ReleaseConfig(SkillConfig):
         if symmetry != "box":
             raise ValueError(f"{common['task_path']}: goal_symmetry {symmetry!r}; only 'box' is deployed")
         start = task.get("start", {})
+        success = raw.get("success") or {}
         return cls(**common, pos_tol=float(task["release_pos_tol"]),
                    rot_tol_deg=float(task["release_rot_tol_deg"]),
-                   eval_timeout_s=float((raw.get("success") or {}).get("eval_timeout_s", 2.0)),
+                   success_ticks=int(success.get("success_ticks", 5)),
+                   max_closure=float(task.get("release_max_closure", 0.5)),
+                   clear_distance_m=float(success.get("clear_distance_m", 0.02)),
                    start_ball_radius=float(start.get("ball_radius", 0.04)),
                    start_min_height=float(start.get("min_height_above_goal", 0.01)))

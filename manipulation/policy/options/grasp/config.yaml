@@ -32,7 +32,8 @@ policy:
 
 
 success:
-  # After the episode (the task's episode_steps), the option succeeds when the block is within the
-  # task's lift_threshold of the lift goal, on the first tick whose pose is not untrusted. If the
-  # pose stays untrusted this long, it fails.
-  eval_timeout_s: 2.0
+  # Checked on every tick whose pose is not untrusted: the block within the task's lift_threshold of
+  # the lift goal. The option succeeds once the check has passed on this many such ticks in a row
+  # (an untrusted tick neither counts nor breaks the run), and fails if the task's episode_steps
+  # sent steps run out first.
+  success_ticks: 5

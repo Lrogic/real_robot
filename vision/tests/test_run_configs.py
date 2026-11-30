@@ -88,7 +88,7 @@ class RunConfigsTests(unittest.TestCase):
         argv = ["--save-path", str(self.run), "--camera", "move", "--recovery", "--manipulation", "sequence"]
         out = _snapshot(_parse(argv), "track", argv) / "manipulation"
         policy = json.loads((out / "policy.json").read_text())
-        self.assertEqual(set(policy["option_configs"]), {"grasp", "transport", "release"})
+        self.assertEqual(set(policy["option_configs"]), {"grasp", "transport", "release", "hold"})
         self.assertTrue((out / "transport" / "config.yaml").is_file())
         for name, cfg in cfgs.items():
             self._check_skill(out / name, cfg)

@@ -19,7 +19,7 @@ class GraspConfig(SkillConfig):
     T_base_initial: np.ndarray    # training reset pose (no yaw/xy randomization), base frame
     target_lift_height: float
     lift_threshold: float         # success: the block within this of the lift goal
-    eval_timeout_s: float
+    success_ticks: int            # consecutive passing ticks for success
 
     @classmethod
     def load(cls, arm: ArmConfig, path: Optional[Path] = None) -> "GraspConfig":
@@ -39,5 +39,5 @@ class GraspConfig(SkillConfig):
             T_base_initial=np.linalg.inv(common["T_world_base"]) @ T_world_obj,
             target_lift_height=float(task["target_lift_height"]),
             lift_threshold=float(task.get("lift_threshold", 0.02)),
-            eval_timeout_s=float((raw.get("success") or {}).get("eval_timeout_s", 2.0)),
+            success_ticks=int((raw.get("success") or {}).get("success_ticks", 5)),
         )

@@ -323,8 +323,9 @@ class SkillConfig:
         return jsonable(self)
 
     def check_matches(self, other: "SkillConfig") -> None:
-        """Skills share one arm, IK and tick schedule: refuse ones trained differently."""
-        for name in ("embodiment", "control_hz", "sim_dt", "action_space"):
+        """Skills share one arm and IK: refuse ones trained differently. control_hz may differ
+        (each option ticks at its own rate; the session warns)."""
+        for name in ("embodiment", "sim_dt", "action_space"):
             if getattr(self, name) != getattr(other, name):
                 raise ValueError(f"{self.path}: {name} {getattr(self, name)!r} differs from {other.path}'s "
                                  f"{getattr(other, name)!r}")

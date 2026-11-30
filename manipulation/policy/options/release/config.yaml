@@ -12,12 +12,20 @@ sim:
 
 policy:
   # rsl_rl checkpoint; its run's params/env.yaml must have the release actor terms
-  # (options/release/observations.py RELEASE_TERMS) and the same action and control rate.
+  # (one of the layouts in options/release/observations.py, picked from the run's env.yaml) and
+  # the same actions. Its control_hz may differ from grasp's: release then ticks at its own rate.
   # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_flat/2026-11-27_12-16-39/model_1300.pt
-  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
+  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
+  # 10 Hz, actor layout RELEASE_TERMS (last_action, no object_pose):
+  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
 
 success:
-  # After the episode, the option succeeds when the block is within the task's release_pos_tol
-  # and release_rot_tol_deg of the (symmetric) goal, on the first tick whose pose is not
-  # untrusted. If the pose stays untrusted this long, it fails.
-  eval_timeout_s: 2.0
+  # Checked on every tick whose pose is not untrusted. It passes when the block is within the task's
+  # release_pos_tol and release_rot_tol_deg of the (symmetric) goal, the measured gripper is open
+  # (closure at most the task's release_max_closure, as in the sim), and the TCP, in the block's
+  # frame, is at least clear_distance_m from where it held the block at the start (the fingers are
+  # off it; the sim checks finger contacts, which the real arm cannot). The option succeeds once
+  # the check has passed on success_ticks such ticks in a row, and fails if the task's
+  # episode_steps sent steps run out first.
+  success_ticks: 5
+  clear_distance_m: 0.02

@@ -120,7 +120,8 @@ def _snapshot_policy(args, out: Path, sources: dict) -> None:
         skills["release"] = ReleaseConfig.load(cfg)
         transport = TransportConfig.load(cfg.options["transport"])
         sources["transport_config"] = _copy(transport.path, out / "transport" / "config.yaml")
-        described.update(transport=jsonable(transport), release=skills["release"].describe())
+        described.update(transport=jsonable(transport), release=skills["release"].describe(),
+                         hold={"name": "hold"})
     for name, skill in skills.items():
         _snapshot_skill(skill, out / name, sources, name)
     (out / "policy.json").write_text(json.dumps({**cfg.describe(), "mode": args.manipulation,

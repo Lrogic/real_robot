@@ -2,8 +2,9 @@
 
 Start: a trusted block pose. The symmetry is picked against the training reset orientation
 (ObjectPose.restart), and the lift goal is fixed at that pose's position + target_lift_height
-along base z (PerceivedObjectPose captures the actor goal the same way). After episode_steps
-sent steps: SUCCESS when the block is within lift_threshold of the lift goal.
+along base z (PerceivedObjectPose captures the actor goal the same way). SUCCESS (checked every
+tick, success_ticks in a row; PolicyOption) when the block is within lift_threshold of the lift
+goal. FAILURE: episode_steps sent steps without a success.
 """
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 """Runs a list of options one at a time (--manipulation grasp: [grasp]; sequence: [grasp,
-transport, release]).
+transport, release, hold]).
 
   idle     -> arm()                      -> armed (the episode key, at the ready pose)
   armed    -> the first option starts    -> active (its start condition holds on a tick)

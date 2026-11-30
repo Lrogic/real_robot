@@ -78,6 +78,10 @@ class Controller:
 
     # ----- timing -----------------------------------------------------------------------
 
+    def set_control_hz(self, hz: float) -> None:
+        """The active option's rate: tick period, step time and goal time follow it."""
+        self.control_period_s = 1.0 / float(hz)
+
     @property
     def shadow(self) -> bool:
         return self.mode == "shadow"

@@ -30,7 +30,8 @@
 # --manipulation basic adds the click-to-follow arm test (manipulation/basic_manipulation).
 # --manipulation grasp runs the sim grasp policy on the arm and the tracked block (manipulation/policy);
 # --manipulation sequence runs grasp, then IK transport to above the release goal, then the release
-# policy, each starting when the previous succeeds (--sequence-safe: on the r key). --pick-goal: put the
+# policy, then a hold of the last target until s or k, each starting when the previous succeeds
+# (success: success_ticks passing ticks in a row; --sequence-safe: on the r key). --pick-goal: put the
 # block at the release goal, click it, move it back and press Enter (save-path/release_goal.json, read
 # back without it).
 # s moves to the ready pose and arms the sequence (or stops), r sends commands, n steps (step mode),

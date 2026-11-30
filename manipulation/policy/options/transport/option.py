@@ -13,7 +13,9 @@ follows the last sent command, so a sagging arm cannot stall it; it moves on to 
 waypoint once the measured TCP is within the via tolerances. SUCCESS: the last waypoint is
 commanded, the measured TCP is within the final tolerances or has settled (moved less than
 settle_m over settle_s: the joints can stop a few mm short under friction), and the block is
-in the region the release policy starts from (start_region, the release task's start). FAILURE:
+in the region the release policy starts from (start_region, the release task's start), on
+success_ticks ticks in a row with a usable pose (an untrusted tick neither counts nor breaks
+the run). FAILURE:
 timeout_s, or the block moved max_slip_m from its place in the gripper.
 """
 
@@ -30,7 +32,7 @@ import yaml
 from ...actions import EeTarget, matrix_to_rotvec
 from ...observations import make_T, rotvec_to_matrix
 from ...symmetry import rotation_angle
-from ..base import FAILURE, SUCCESS, Option, OptionStep, TickContext
+from ..base import FAILURE, SUCCESS, Option, OptionStep, SuccessStreak, TickContext
 
 WAYPOINT_NAMES = ("lift", "turn", "across", "down")
 
@@ -50,6 +52,7 @@ class TransportConfig:
     max_slip_m: float
     settle_s: float
     settle_m: float
+    success_ticks: int
 
     @classmethod
     def load(cls, path: Path) -> "TransportConfig":
@@ -59,7 +62,7 @@ class TransportConfig:
         unknown, missing = set(raw) - set(names), set(names) - set(raw)
         if unknown or missing:
             raise ValueError(f"{path}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
-        cfg = cls(path=path, **{n: float(raw[n]) for n in names})
+        cfg = cls(path=path, **{n: (int if n == "success_ticks" else float)(raw[n]) for n in names})
         if any(getattr(cfg, n) <= 0 for n in names if n != "hover_height_m") or cfg.hover_height_m < 0:
             raise ValueError(f"{path}: every value must be > 0 (hover_height_m >= 0)")
         if cfg.lift_height_m < cfg.hover_height_m:
@@ -97,10 +100,13 @@ class TransportOption(Option):
     name = "transport"
 
     def __init__(self, cfg: TransportConfig, step_time_s: float, gripper_closed: float,
-                 start_region: Optional[Callable] = None):
-        """start_region(T_obj, T_goal) -> None, or why the block is not where the next option starts."""
+                 start_region: Optional[Callable] = None, control_hz: float = 20.0):
+        """start_region(T_obj, T_goal) -> None, or why the block is not where the next option starts.
+        step_time_s: one tick's motion time at control_hz (the session passes the grasp rate's)."""
         self.cfg, self.step_time_s, self.gripper_closed = cfg, step_time_s, gripper_closed
+        self.control_hz = float(control_hz)
         self.start_region = start_region
+        self.streak = SuccessStreak(cfg.success_ticks)
         self._recent: deque = deque()
         self._goal: Optional[np.ndarray] = None
         self.waypoints: List[np.ndarray] = []
@@ -126,6 +132,7 @@ class TransportOption(Option):
         self.waypoints = waypoints(T_tcp, T_tcp_final, self.cfg.lift_height_m - self.cfg.hover_height_m)
         self.index, self.T_cmd, self._started_at = 0, T_tcp.copy(), ctx.now
         self._recent.clear()
+        self.streak.reset()
         return None
 
     def start_info(self) -> dict:
@@ -163,15 +170,19 @@ class TransportOption(Option):
         cmd_at_waypoint = np.allclose(self.T_cmd, self.waypoints[self.index], atol=1e-9)
         if cmd_at_waypoint and last:
             near = d <= self.cfg.final_pos_tol_m and angle <= self.cfg.final_rot_tol_deg
-            if near or settled:
-                problem = "object pose untrusted" if not ctx.pose_usable else (
-                    None if self.start_region is None else self.start_region(ctx.T_obj, self._goal))
-                if problem is None:
+            if not ctx.pose_usable:
+                out.reason = "at the end, but the object pose is untrusted"
+            else:
+                problem = None if self.start_region is None else self.start_region(ctx.T_obj, self._goal)
+                if not (near or settled):
+                    problem = problem or "the TCP is still moving"
+                if self.streak.update(problem is None):
                     out.status = SUCCESS
                     out.reason = (f"{'at' if near else 'settled near'} the hover pose ({1000 * d:.1f} mm, "
-                                  f"{angle:.1f} deg); block where release starts")
+                                  f"{angle:.1f} deg); block where release starts ({self.streak.needed} ticks in a row)")
                     return out
-                out.reason = f"at the end, but {problem}"
+                out.reason = f"at the end, but {problem}" if problem else "at the end"
+                out.record["success_streak"] = self.streak.count
         elif cmd_at_waypoint:
             if d <= self.cfg.via_pos_tol_m and angle <= self.cfg.via_rot_tol_deg:
                 self.index += 1
