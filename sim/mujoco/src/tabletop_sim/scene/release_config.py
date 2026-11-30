@@ -20,12 +20,15 @@ which lists every option)::
                               clearance, plus friction.support_object>},
     "goal_pose_noise": {<PoseNoiseSourceConfig>},
     "relative_placement": {"objects": {name: pose}, "goal_pose": pose,
-                           "goal_symmetry": "box" | "none", "anchor_center": [x, y],
+                           "goal_symmetry": "box" | "none" | "spin_z", "anchor_center": [x, y],
                            "anchor_radius": r, "anchor_yaw_deg": y0,
                            "anchor_yaw_range_deg": dy},
-    "start": {"dataset": path, "ball_radius": r, "min_height_above_goal": h,
-              "tcp_rotation_noise_std_deg": s, "transport_clearance": c,
-              "settle_steps_range": [lo, hi]}
+    "start": {"dataset": path, "arrival": "ball_cap" | "offset",
+              "ball_radius": r, "min_height_above_goal": h,
+              "tcp_rotation_noise_std_deg": s, "offset_m": [x, y, z],
+              "offset_position_noise_std_m": [sx, sy, sz],
+              "offset_rotation_noise_std_deg": [rx, ry, rz],
+              "transport_clearance": c, "settle_steps_range": [lo, hi]}
   }
 
 Poses are ``[x, y, z, qw, qx, qy, qz]``.
@@ -58,7 +61,9 @@ from tabletop_sim.scene.config import (
   _vec,
 )
 
-GOAL_SYMMETRIES = ("box", "none")
+GOAL_SYMMETRIES = ("box", "none", "spin_z")
+START_ARRIVALS = ("ball_cap", "offset")
+OFFSET_FIELDS = ("offset_m", "offset_position_noise_std_m", "offset_rotation_noise_std_deg")
 
 
 def _number(where: str, value: Any) -> float:
@@ -76,9 +81,11 @@ class RelativePlacementConfig:
   """(scene object name, pose in the anchor frame) of every relative object."""
   goal_pose: Pose
   """Goal pose of the manipulated object in the anchor frame."""
-  goal_symmetry: Literal["box", "none"] = "box"
+  goal_symmetry: Literal["box", "none", "spin_z"] = "box"
   """``box``: the four orientations that differ by 180 deg about the object's own
-  x, y or z axis are the same goal. ``none``: only the exact orientation."""
+  x, y or z axis are the same goal. ``none``: only the exact orientation. ``spin_z``:
+  every turn about the object's own z is the same goal (a tape roll about its axis); the
+  goal used is the one turned to the object's current spin."""
   anchor_center: tuple[float, float] = (-0.30, 0.15)
   """World xy (relative to each env origin) of the disk the anchor origin is drawn from."""
   anchor_radius: float = 0.05
@@ -136,18 +143,41 @@ class RelativePlacementConfig:
 class StartConfig:
   """The start-state dataset and how its states were produced (read by
   ``scripts/generate_release_starts.py``; the env checks the dataset was made
-  with these values)."""
+  with these values).
+
+  ``arrival`` picks where the transport leaves the object:
+
+  - ``"ball_cap"``: at the goal plus an offset uniform in a ball cap above it
+    (``ball_radius``, ``min_height_above_goal``, world axes), then the TCP turns
+    by ``tcp_rotation_noise_std_deg`` about its own axes.
+  - ``"offset"``: first at the goal orientation with its centre at goal +
+    ``offset_m``, then moved by position noise ~ N(0, ``offset_position_noise_std_m``)
+    and rotation noise ~ N(0, ``offset_rotation_noise_std_deg``) about the object
+    centre, each component clipped at 2 std. Offset and noise are in the anchor
+    frame (z up, x/y turned with the anchor yaw), so they follow the relative
+    objects. For goals the object cannot be lowered onto (a roll hung on a
+    ruler), with the offset past the end the release policy slides it on from.
+
+  The other mode's fields are ignored."""
 
   dataset: Path | None = None
   """Start-state ``.pt`` file, relative to the task JSON; its ``.meta.json``
   sits beside it. None: the env cannot be built until one is generated."""
+  arrival: Literal["ball_cap", "offset"] = "ball_cap"
   ball_radius: float = 0.04
-  """The arrival offset from the goal centre (world axes) is uniform in this ball..."""
+  """ball_cap: the arrival offset from the goal centre (world axes) is uniform in this ball..."""
   min_height_above_goal: float = 0.01
   """...restricted to offsets at least this far above the goal (a spherical cap)."""
   tcp_rotation_noise_std_deg: float = 3.0
-  """After arriving, the TCP turns by roll / pitch / yaw ~ N(0, std) about its own
-  axes, each clipped at 2 std. The object turns with it."""
+  """ball_cap: after arriving, the TCP turns by roll / pitch / yaw ~ N(0, std) about its
+  own axes, each clipped at 2 std. The object turns with it."""
+  offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  """offset: mean displacement (m) of the object centre from the goal, anchor frame."""
+  offset_position_noise_std_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  """offset: std (m) of the position noise about the mean, per anchor axis."""
+  offset_rotation_noise_std_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  """offset: std (deg) of the rotation noise about the object centre, per anchor axis
+  (a rotation vector, applied after the goal orientation)."""
   transport_clearance: float = 0.05
   """Gap (m) between the lowest finger / object point and the top of the
   highest relative object while crossing over to the goal."""
@@ -166,6 +196,13 @@ class StartConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
+    if self.arrival not in START_ARRIVALS:
+      raise ConfigError(f"{where}.arrival must be one of {START_ARRIVALS}, got {self.arrival!r}")
+    if not all(math.isfinite(v) for v in self.offset_m):
+      raise ConfigError(f"{where}.offset_m must be finite")
+    for name in OFFSET_FIELDS[1:]:
+      if not all(math.isfinite(v) and v >= 0 for v in getattr(self, name)):
+        raise ConfigError(f"{where}.{name} must be finite and nonnegative")
     lo, hi = self.settle_steps_range
     if not (0 <= lo <= hi):
       raise ConfigError(f"{where}.settle_steps_range must satisfy 0 <= lo <= hi")
@@ -175,6 +212,13 @@ class StartConfig:
     out = asdict(self)
     out.pop("dataset")
     out["settle_steps_range"] = list(self.settle_steps_range)
+    if self.arrival == "ball_cap":
+      # The keys from before ``arrival`` existed, so datasets made then still match.
+      for name in ("arrival", *OFFSET_FIELDS):
+        out.pop(name)
+    else:
+      for name in OFFSET_FIELDS:
+        out[name] = list(out[name])
     return out
 
   @classmethod
@@ -196,6 +240,11 @@ class StartConfig:
     ):
       if name in data:
         kwargs[name] = _number(f"{where}.{name}", data[name])
+    if "arrival" in data:
+      kwargs["arrival"] = data["arrival"]
+    for name in OFFSET_FIELDS:
+      if name in data:
+        kwargs[name] = _vec(f"{where}.{name}", data[name], 3)
     if "settle_steps_range" in data:
       value = data["settle_steps_range"]
       if (

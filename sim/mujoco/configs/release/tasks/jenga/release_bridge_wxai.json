@@ -13,9 +13,13 @@
   },
   "start": {
     "dataset": "../../../../data/release_starts/bridge_wxai.pt",
+    "arrival": "ball_cap",
     "ball_radius": 0.04,
     "min_height_above_goal": 0.01,
     "tcp_rotation_noise_std_deg": 3.0,
+    "offset_m": [0.0, 0.0, 0.0],
+    "offset_position_noise_std_m": [0.0, 0.0, 0.0],
+    "offset_rotation_noise_std_deg": [0.0, 0.0, 0.0],
     "transport_clearance": 0.01,
     "settle_steps_range": [0, 10]
   },

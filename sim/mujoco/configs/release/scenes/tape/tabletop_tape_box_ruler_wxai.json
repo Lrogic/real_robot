@@ -1,5 +1,5 @@
 {
-  "scene_name": "wxai_tabletop_tape_box_clamp_base8mm",
+  "scene_name": "wxai_tabletop_tape_box_ruler_base8mm",
   "robot": {
     "embodiment": "trossen_wxai_base_real_friction_grip",
     "action_space": "ee_delta_pose_binary_gripper",
@@ -36,11 +36,11 @@
       "solref": [0.004, 1.0]
     },
     {
-      "name": "box_clamp",
+      "name": "box_ruler",
       "primitive": "mesh",
       "dynamic": true,
-      "asset_path": "../../../../../../../assets/meshes/box_clamp/mesh.obj",
-      "collision_asset_path": "../../../../../../../assets/meshes/box_clamp/collision",
+      "asset_path": "../../../../../../../assets/meshes/box_ruler/mesh.obj",
+      "collision_asset_path": "../../../../../../../assets/meshes/box_ruler/collision",
       "mass": 1.0,
       "friction": [1.0, 0.005, 0.0001],
       "color": [0.72, 0.55, 0.36, 1.0],

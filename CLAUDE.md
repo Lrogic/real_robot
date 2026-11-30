@@ -44,11 +44,12 @@ python -m pytest tests/test_reward_terms.py -k NAME     # single test
 # Release skill: generate start states once per (scene, task, grasp checkpoint), then train.
 python scripts/generate_release_starts.py --scene configs/release/scenes/jenga/tabletop_jenga_tower_wxai.json \
     --task configs/release/tasks/jenga/release_tower_wxai.json --grasp-checkpoint logs/rsl_rl/<exp>/<run>/model_N.pt
+python scripts/view_release_starts.py --scene ... --task ... [--dataset PT] [--shuffle]   # step through the starts (arrow keys)
 python scripts/train.py --skill release --scene ... --task ... --agent.experiment-name NAME
 python scripts/play.py --skill release --scene ... --task ... --checkpoint-file ...
 ```
 
-Each script parses its own flags first. The remaining flags go to mjlab's `TrainConfig`/`PlayConfig` (tyro). Logs are written to `logs/rsl_rl/<experiment_name>/` under the cwd. `--skill` (default `grasp`) picks the task; the grasp default scene and task are the jenga scene and `grasp_wxai.json`, the original policy's configuration. Configs live in `configs/grasp/{scenes,tasks}/<object>/` (`scenes/jenga`, `scenes/cube`, `tasks/jenga`; the cube scene uses the jenga tasks) and `configs/release/{scenes,tasks}/<object>/` (`scenes/jenga`, `tasks/jenga`, `scenes/tape`: the tape on the box with the clamp bar, `box_clamp`).
+Each script parses its own flags first. The remaining flags go to mjlab's `TrainConfig`/`PlayConfig` (tyro). Logs are written to `logs/rsl_rl/<experiment_name>/` under the cwd. `--skill` (default `grasp`) picks the task; the grasp default scene and task are the jenga scene and `grasp_wxai.json`, the original policy's configuration. Configs live in `configs/grasp/{scenes,tasks}/<object>/` (`scenes/jenga`, `scenes/cube`, `tasks/jenga`; the cube scene uses the jenga tasks) and `configs/release/{scenes,tasks}/<object>/` (`scenes/jenga`, `tasks/jenga`, `scenes/tape`, `tasks/tape`: the tape hung on a ruler taped to a box, `box_ruler`).
 
 ### Vision pipeline and on-robot policy (`vision/run.sh`, env `vision`)
 

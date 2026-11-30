@@ -1,4 +1,5 @@
-"""Anchor-frame placement and box-symmetric goal orientations.
+"""Anchor-frame placement and symmetric goal orientations (box: the 180-degree turns
+about the object's axes; spin_z: any turn about its own z, e.g. a roll about its axis).
 
 The anchor frame sits on the support surface: origin at a sampled point, z up,
 x/y turned by the sampled yaw. Relative objects and the goal are given in it,
@@ -14,6 +15,7 @@ import torch
 
 from mjlab.utils.lab_api.math import (
   combine_frame_transforms,
+  quat_apply,
   quat_from_angle_axis,
   quat_inv,
   quat_mul,
@@ -30,7 +32,21 @@ def symmetry_quats(symmetry: str, device: torch.device | str) -> torch.Tensor:
     return torch.tensor(BOX_SYMMETRIES, dtype=torch.float, device=device)
   if symmetry == "none":
     return torch.tensor(BOX_SYMMETRIES[:1], dtype=torch.float, device=device)
+  if symmetry == "spin_z":
+    raise ValueError("spin_z is continuous: use closest_symmetric_quat")
   raise ValueError(f"unknown goal symmetry {symmetry!r}")
+
+
+def twist_about_z(q: torch.Tensor) -> torch.Tensor:
+  """The rotation about z nearest to ``q`` (swing-twist decomposition: ``(w, 0, 0, z)``
+  normalized). When ``q`` is a half turn about an axis in the xy plane every turn about z
+  is equally near; the identity is returned."""
+  t = torch.zeros_like(q)
+  t[:, 0], t[:, 3] = q[:, 0], q[:, 3]
+  norm = torch.linalg.norm(t, dim=-1, keepdim=True)
+  ident = torch.zeros_like(q)
+  ident[:, 0] = 1.0
+  return torch.where(norm > 1e-6, t / norm.clamp_min(1e-12), ident)
 
 
 def sample_anchor(
@@ -73,7 +89,10 @@ def rotation_angle(q1: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
 def closest_symmetric_quat(
   goal_quat: torch.Tensor, current_quat: torch.Tensor, symmetry: str
 ) -> torch.Tensor:
-  """The symmetric copy ``goal @ S_k`` nearest to ``current_quat``, w >= 0."""
+  """The symmetric copy ``goal @ S`` nearest to ``current_quat``, w >= 0. For spin_z,
+  ``S`` is the turn about the goal's own z nearest to ``goal^-1 @ current``."""
+  if symmetry == "spin_z":
+    return quat_unique(quat_mul(goal_quat, twist_about_z(quat_mul(quat_inv(goal_quat), current_quat))))
   sym = symmetry_quats(symmetry, goal_quat.device)  # (K, 4)
   n, k = goal_quat.shape[0], sym.shape[0]
   candidates = quat_mul(
@@ -108,6 +127,28 @@ def sample_ball_cap(
     out[todo[has]] = cand[has, first[has]]
     todo = todo[~has]
   return out
+
+
+def clipped_normal(n: int, std: tuple[float, ...], device: torch.device | str, clip_sigma: float = 2.0) -> torch.Tensor:
+  """``(n, len(std))`` samples of N(0, std) per component, each clipped at ``clip_sigma`` std."""
+  s = torch.tensor(std, dtype=torch.float, device=device)
+  return torch.maximum(torch.minimum(torch.randn(n, len(std), device=device) * s, clip_sigma * s), -clip_sigma * s)
+
+
+def offset_pose(
+  anchor_quat: torch.Tensor,
+  pos: torch.Tensor,
+  quat: torch.Tensor,
+  offset: torch.Tensor,
+  rotvec: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """``pos``/``quat`` moved by ``offset`` and turned by the rotation vector ``rotvec``
+  about its own centre, both ``(n, 3)`` in the anchor frame given by ``anchor_quat``."""
+  shift = quat_apply(anchor_quat, offset)
+  rv = quat_apply(anchor_quat, rotvec)
+  angle = torch.linalg.norm(rv, dim=-1)
+  turn = quat_from_angle_axis(angle, rv / angle.clamp_min(1e-12)[:, None])
+  return pos + shift, quat_unique(quat_mul(turn, quat))
 
 
 def relative_rotation(q_to: torch.Tensor, q_from: torch.Tensor) -> torch.Tensor:

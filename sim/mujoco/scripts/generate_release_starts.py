@@ -10,7 +10,9 @@ Per env, repeated until ``--rows`` states are kept:
      ``stable_hold`` > 0.5 for ``--hold-steps`` steps.
   2. Lift: measure the object pose in the TCP frame, sample the anchor, the
      goal (symmetric copy closest to the object's orientation) and the arrival
-     offset (ball cap above the goal, world axes); drive the TCP straight up to
+     (task start.arrival: ball_cap, an offset in a ball cap above the goal, world
+     axes; offset, the goal orientation at goal + start.offset_m, anchor frame);
+     drive the TCP straight up to
      z_safe = top of the relative objects + transport_clearance + how far the
      fingers and object reach below the TCP at the goal orientation, turning
      it to that orientation on the way (the relative objects are still parked,
@@ -20,8 +22,11 @@ Per env, repeated until ``--rows`` states are kept:
      object on the next step rejects the attempt.
   4. Across at z_safe to above the target.
   5. Down to the TCP target (puts the object at goal + offset).
-  6. Turn the TCP by roll / pitch / yaw ~ N(0, tcp_rotation_noise_std_deg)
-     about its own axes (clipped at 2 std).
+  6. Noise. ball_cap: turn the TCP by roll / pitch / yaw ~ N(0,
+     tcp_rotation_noise_std_deg) about its own axes. offset: move the object by
+     position and rotation noise ~ N(0, offset_*_noise_std) about its centre,
+     anchor axes. Each component clipped at 2 std. The move ends within 3 mm and
+     0.5 deg of its target (offset: 15 mm and 5 deg).
   7. Settle for a random number of steps, then check and record.
 
 Scripted actions are clip(error / action scale, -1, 1) through the env's own
@@ -71,6 +76,8 @@ PHASE_NAMES = ("grasp", "lift", "placed", "across", "down", "noise", "settle")
 VIA_POS_TOL, VIA_ROT_TOL = 0.015, math.radians(5.0)
 POS_TOL, ROT_TOL = 0.005, math.radians(3.0)
 FINE_POS_TOL, FINE_ROT_TOL = 0.003, math.radians(0.5)
+# arrival "offset": the noise move only has to land near its sampled pose, which is itself random.
+OFFSET_NOISE_POS_TOL, OFFSET_NOISE_ROT_TOL = 0.015, math.radians(5.0)
 
 
 def _git_commit() -> str | None:
@@ -193,6 +200,7 @@ class Generator:
     self.goal = torch.zeros(n, 7, device=dev)
     self.support_state = torch.zeros(n, len(self.supports), 13, device=dev)
     self.tcp_obj = torch.zeros(n, 7, device=dev)
+    self.obj_target = torch.zeros(n, 7, device=dev)  # object pose the descent aims for (before noise)
 
   # Geometry.
 
@@ -235,6 +243,10 @@ class Generator:
     directly away from the robot base, horizontally. Ties are common (an
     upright block is 90 deg from both ends of a horizontal goal), and reaching
     forward stays inside the arm's joint limits where reaching back does not."""
+    if self.task.relative_placement.goal_symmetry == "spin_z":
+      # One nearest copy: only the turn about the goal's own z changes, so the transport
+      # turns the object (and the wrist) as little as the goal allows.
+      return placement.closest_symmetric_quat(g_quat, oquat, "spin_z")
     sym = placement.symmetry_quats(self.task.relative_placement.goal_symmetry, g_quat.device)
     n, k = g_quat.shape[0], sym.shape[0]
     cand = quat_mul(g_quat[:, None].expand(n, k, 4).reshape(-1, 4), sym[None].expand(n, k, 4).reshape(-1, 4))
@@ -281,10 +293,15 @@ class Generator:
       top = torch.maximum(top, z.amax(dim=1))
 
     goal_q = self.choose_goal_quat(g_quat, oquat, q_to, g_pos + origins, self.robot.data.root_link_pos_w[ids])
-    delta = placement.sample_ball_cap(n, st.ball_radius, st.min_height_above_goal, env.device)
-    obj_t_pos = g_pos + origins + delta
-    tcp_t_quat = quat_mul(goal_q, quat_inv(q_to))
-    tcp_t_pos = obj_t_pos - quat_apply(tcp_t_quat, p_to)
+    if st.arrival == "offset":
+      zero = torch.zeros(n, 3, device=env.device)
+      offset = torch.tensor(st.offset_m, dtype=torch.float, device=env.device).expand(n, 3)
+      obj_t_pos, _ = placement.offset_pose(a_quat, g_pos + origins, goal_q, offset, zero)
+    else:
+      delta = placement.sample_ball_cap(n, st.ball_radius, st.min_height_above_goal, env.device)
+      obj_t_pos = g_pos + origins + delta
+    self.obj_target[ids] = torch.cat((obj_t_pos, goal_q), dim=-1)
+    tcp_t_pos, tcp_t_quat = self.tcp_target(ids, obj_t_pos, goal_q)
     self.final_pos[ids], self.final_quat[ids] = tcp_t_pos, tcp_t_quat
 
     # Only the goal orientation: the lift turns to it before reaching z_safe, and the
@@ -313,9 +330,25 @@ class Generator:
     self.wp_pos[ids], self.wp_quat[ids] = self.final_pos[ids], self.final_quat[ids]
     self.set_phase(ids, DOWN)
 
+  def tcp_target(self, ids: torch.Tensor, obj_pos: torch.Tensor, obj_quat: torch.Tensor):
+    """The TCP pose that puts the held object at ``obj_pos``/``obj_quat`` (grasp measured at the lift)."""
+    p_to, q_to = self.tcp_obj[ids, :3], self.tcp_obj[ids, 3:]
+    tcp_quat = quat_mul(obj_quat, quat_inv(q_to))
+    return obj_pos - quat_apply(tcp_quat, p_to), tcp_quat
+
   def start_noise(self, ids: torch.Tensor) -> None:
-    std = math.radians(self.task.start.tcp_rotation_noise_std_deg)
+    st = self.task.start
     n = len(ids)
+    if st.arrival == "offset":
+      dev = self.env.device
+      noise = placement.clipped_normal(n, st.offset_position_noise_std_m, dev)
+      rotvec = placement.clipped_normal(n, tuple(math.radians(v) for v in st.offset_rotation_noise_std_deg), dev)
+      target = self.obj_target[ids]
+      obj_pos, obj_quat = placement.offset_pose(self.anchor[ids, 3:], target[:, :3], target[:, 3:], noise, rotvec)
+      self.wp_pos[ids], self.wp_quat[ids] = self.tcp_target(ids, obj_pos, obj_quat)
+      self.set_phase(ids, NOISE)
+      return
+    std = math.radians(st.tcp_rotation_noise_std_deg)
     rotvec = (torch.randn(n, 3, device=self.env.device) * std).clamp(-2 * std, 2 * std)
     angle = torch.linalg.norm(rotvec, dim=-1)
     axis = rotvec / angle.clamp_min(1e-9)[:, None]
@@ -421,6 +454,8 @@ class Generator:
       # Advance phases (each env at most one step per control step).
       settle_done = ok & (self.phase == SETTLE) & (self.settle_left <= 0)
       self.settle_left -= ((self.phase == SETTLE) & ok).long()
+      if self.task.start.arrival == "offset":
+        fine = self.at_waypoint(OFFSET_NOISE_POS_TOL, OFFSET_NOISE_ROT_TOL)
       to_settle = ok & (self.phase == NOISE) & fine
       to_noise = ok & (self.phase == DOWN) & coarse
       to_down = ok & (self.phase == ACROSS) & via
@@ -464,12 +499,18 @@ class Generator:
     origins = env.scene.env_origins[ids]
     opos = self.object.data.root_link_pos_w[ids]
     delta = opos - (self.goal[ids, :3] + origins)
-    checks = {
-      "lost_grasp_at_record": task_state.is_grasped(env, **self.grasp_params)[ids],
-      "outside_ball": (torch.linalg.norm(delta, dim=-1) <= st.ball_radius)
-      & (delta[:, 2] >= st.min_height_above_goal - 0.002),
-      "joint_limits": joint_pos_limits(env, self.arm_cfg)[ids] <= 0.0,
-    }
+    checks = {"lost_grasp_at_record": task_state.is_grasped(env, **self.grasp_params)[ids]}
+    if st.arrival == "offset":
+      # Each anchor-axis component within the clipped noise (plus the descent's tolerance) of the mean.
+      local = quat_apply(quat_inv(self.anchor[ids, 3:]), delta)
+      mean = torch.tensor(st.offset_m, dtype=torch.float, device=env.device)
+      bound = 2 * torch.tensor(st.offset_position_noise_std_m, dtype=torch.float, device=env.device) + OFFSET_NOISE_POS_TOL
+      checks["outside_region"] = ((local - mean).abs() <= bound).all(dim=-1)
+    else:
+      checks["outside_ball"] = (torch.linalg.norm(delta, dim=-1) <= st.ball_radius) & (
+        delta[:, 2] >= st.min_height_above_goal - 0.002
+      )
+    checks["joint_limits"] = joint_pos_limits(env, self.arm_cfg)[ids] <= 0.0
     moved = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
     for k, name in enumerate(self.supports):
       data = env.scene[name].data

@@ -79,6 +79,10 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d["relative_placement"].update(objects={}), "at least one"),
     (lambda d: d["start"].update(min_height_above_goal=0.05), "min_height_above_goal"),
     (lambda d: d["start"].update(settle_steps_range=[5, 2]), "settle_steps_range"),
+    (lambda d: d["start"].update(arrival="above"), "arrival"),
+    (lambda d: d["start"].update(offset_m=[0.0, 0.1]), "offset_m"),
+    (lambda d: d["start"].update(offset_position_noise_std_m=[0.0, -0.01, 0.0]), "offset_position_noise_std_m"),
+    (lambda d: d["start"].update(offset_rotation_noise_std_deg=[1.0, 1.0, float("nan")]), "offset_rotation_noise_std_deg"),
     (lambda d: d["domain_randomization"]["friction"].update(support_object=[0.5, 0.0, 0.1]), "support_object"),
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
@@ -201,7 +205,7 @@ def test_stillness_scaling_is_off_except_in_the_wide_bridge():
     "release_bridge_wide_10hz_close_wxai.json",
     "release_bridge_wide_10hz_ramp_wxai.json",
   )
-  for path in TASKS:
+  for path in sorted(JENGA_TASKS.glob("*.json")):
     on = load_release_task_config(path).release_scale_by_stillness
     assert on == (path.name in wide), path.name
 
@@ -244,3 +248,63 @@ def test_wide_bridge_10hz_smooth_adds_action_rate():
   changed = {"w_action_rate": -0.5, "w_joint_vel": -0.5}
   assert {k: smooth[k] for k in changed} == changed
   assert {**fast, **changed} == smooth
+
+
+OLD_START_KEYS = {
+  "ball_radius", "min_height_above_goal", "tcp_rotation_noise_std_deg", "transport_clearance", "settle_steps_range"
+}
+
+
+def test_ball_cap_generation_params_keep_the_keys_of_older_datasets():
+  """Datasets made before ``arrival`` existed must still pass the meta check."""
+  params = load_release_task_config(TOWER_TASK).start.generation_params()
+  assert set(params) == OLD_START_KEYS
+
+
+def test_offset_arrival_parses_and_is_part_of_the_generation_key(tmp_path):
+  data = _tower()
+  data["start"].update(
+    arrival="offset", offset_m=[0.0, 0.1, 0.03],
+    offset_position_noise_std_m=[0.005, 0.01, 0.005], offset_rotation_noise_std_deg=[3.0, 3.0, 3.0],
+  )
+  task = _load(tmp_path, data)
+  assert task.start.arrival == "offset" and task.start.offset_m == (0.0, 0.1, 0.03)
+  params = task.start.generation_params()
+  assert params["arrival"] == "offset" and params["offset_m"] == [0.0, 0.1, 0.03]
+  meta = _meta(task, "wxai_tabletop_jenga_tower")
+  starts.check_meta(task, meta, "wxai_tabletop_jenga_tower")
+  data["start"]["offset_m"] = [0.0, 0.12, 0.03]
+  with pytest.raises(ConfigError, match="start"):
+    starts.check_meta(_load(tmp_path, data), meta, "wxai_tabletop_jenga_tower")
+
+
+def test_offset_pose_moves_and_turns_in_the_anchor_frame():
+  import math
+  import torch
+  from tabletop_sim.tasks.release.mdp import placement
+
+  yaw = math.radians(30.0)
+  anchor_q = torch.tensor([[math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]])
+  pos = torch.tensor([[1.0, 2.0, 3.0]])
+  quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+  # +0.1 along anchor y is (-sin, cos) * 0.1 in the world; no rotation leaves the orientation.
+  p, q = placement.offset_pose(anchor_q, pos, quat, torch.tensor([[0.0, 0.1, 0.0]]), torch.zeros(1, 3))
+  assert torch.allclose(p, torch.tensor([[1.0 - 0.1 * math.sin(yaw), 2.0 + 0.1 * math.cos(yaw), 3.0]]), atol=1e-6)
+  assert torch.allclose(q, quat, atol=1e-6)
+  # A turn about anchor z composes with the anchor yaw: the result is a world yaw of that angle.
+  turn = math.radians(10.0)
+  p, q = placement.offset_pose(anchor_q, pos, quat, torch.zeros(1, 3), torch.tensor([[0.0, 0.0, turn]]))
+  assert torch.allclose(q, torch.tensor([[math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2)]]), atol=1e-6)
+  assert torch.allclose(p, pos)
+
+
+def test_clipped_normal_respects_std_and_clip():
+  import torch
+  from tabletop_sim.tasks.release.mdp import placement
+
+  torch.manual_seed(0)
+  x = placement.clipped_normal(20000, (0.01, 0.0, 0.002), "cpu")
+  assert x.shape == (20000, 3)
+  assert float(x[:, 0].abs().max()) <= 0.02 + 1e-9 and float(x[:, 2].abs().max()) <= 0.004 + 1e-9
+  assert float(x[:, 1].abs().max()) == 0.0
+  assert abs(float(x[:, 0].std()) - 0.00959) < 0.0002  # N(0, 0.01) clamped (not truncated) at 2 std
