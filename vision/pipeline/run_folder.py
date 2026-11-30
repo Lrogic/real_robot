@@ -118,9 +118,12 @@ class RunWriter:
 
 
 def find_mesh_file(obj_dir: Path) -> Optional[Path]:
-    """Return the single mesh file inside obj_dir's mesh folder, or None if there is none."""
+    """Return the single mesh file directly inside obj_dir's mesh folder, or None if there is none.
+
+    Only the folder's own files count: subfolders such as a sim mesh's collision/ (its convex
+    collision parts, sim/mujoco/scripts/decompose_mesh.py) are not the tracked mesh."""
     candidates = sorted(path for sub in obj_dir.iterdir() if sub.is_dir()
-                        for path in sub.rglob("*")
+                        for path in sub.iterdir()
                         if path.is_file() and path.suffix.lower() in MESH_SUFFIXES)
     if len(candidates) > 1:
         raise ValueError(f"{obj_dir} has several mesh files, expected one: "
