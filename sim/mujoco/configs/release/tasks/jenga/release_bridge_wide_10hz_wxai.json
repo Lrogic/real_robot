@@ -12,7 +12,7 @@
     "anchor_yaw_range_deg": 30.0
   },
   "start": {
-    "dataset": "../../../data/release_starts/bridge_wide_wxai.pt",
+    "dataset": "../../../../data/release_starts/bridge_wide_wxai.pt",
     "ball_radius": 0.04,
     "min_height_above_goal": 0.01,
     "tcp_rotation_noise_std_deg": 3.0,

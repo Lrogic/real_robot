@@ -1,22 +1,21 @@
 {
   "relative_placement": {
     "objects": {
-      "support_left": [0.0, -0.0225, 0.0375, 0.70710678, 0.0, -0.70710678, 0.0],
-      "support_right": [0.0, 0.0225, 0.0375, 0.70710678, 0.0, -0.70710678, 0.0]
+      "base_block": [0.0, 0.0, 0.0075, 0.70710678, 0.70710678, 0.0, 0.0]
     },
-    "goal_pose": [0.0, 0.0, 0.0825, 0.5, 0.5, 0.5, 0.5],
+    "goal_pose": [0.0, 0.0, 0.0525, 0.5, 0.5, -0.5, 0.5],
     "goal_symmetry": "box",
-    "anchor_center": [-0.365, -0.13],
+    "anchor_center": [-0.3, 0.15],
     "anchor_radius": 0.05,
     "anchor_yaw_deg": 0.0,
     "anchor_yaw_range_deg": 30.0
   },
   "start": {
-    "dataset": "../../../data/release_starts/bridge_wide_wxai.pt",
+    "dataset": "../../../../data/release_starts/tower_wxai.pt",
     "ball_radius": 0.04,
     "min_height_above_goal": 0.01,
     "tcp_rotation_noise_std_deg": 3.0,
-    "transport_clearance": 0.01,
+    "transport_clearance": 0.03,
     "settle_steps_range": [0, 10]
   },
   "arm_speed_threshold": 0.5,
@@ -45,8 +44,8 @@
   "disturb_pos_scale": 50.0,
   "disturb_rot_scale": 5.0,
   "w_terminated": -5.0,
-  "w_release_moving": 0.0,
-  "release_scale_by_stillness": true,
+  "w_release_moving": -5.0,
+  "release_scale_by_stillness": false,
   "release_stillness_speed_scale": 11.0,
   "release_stillness_spin_scale": 0.5,
   "release_scale_by_closeness": false,
@@ -59,7 +58,7 @@
   "topple_displacement_m": 0.03,
   "goal_pose_noise": {
     "enabled": true,
-    "translation_std_m": [0.003, 0.003, 0.002],
+    "translation_std_m": [0.003, 0.003, 0.003],
     "rotation_std_deg": [2.0, 2.0, 2.0],
     "translation_clip_sigma": 2.0,
     "rotation_clip_sigma": 2.0
@@ -98,15 +97,15 @@
     "object_pose_noise": {
       "persistent_bias": {
         "enabled": true,
-        "translation_std_m": [0.003, 0.003, 0.002],
-        "rotation_std_deg": [2.0, 2.0, 2.0],
+        "translation_std_m": [0.0005, 0.0005, 0.0005],
+        "rotation_std_deg": [0.1, 0.1, 0.1],
         "translation_clip_sigma": 2.0,
         "rotation_clip_sigma": 2.0
       },
       "per_step": {
         "enabled": true,
-        "translation_std_m": [0.0015, 0.0015, 0.0015],
-        "rotation_std_deg": [1.5, 1.5, 1.5],
+        "translation_std_m": [0.01, 0.01, 0.01],
+        "rotation_std_deg": [5.0, 5.0, 5.0],
         "translation_clip_sigma": 2.0,
         "rotation_clip_sigma": 2.0
       }

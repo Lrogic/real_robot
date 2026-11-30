@@ -40,8 +40,8 @@ ARM_ACTION_NAME = grasp_cfg.ARM_ACTION_NAME
 POSE_HISTORY_SENSOR = grasp_cfg.POSE_HISTORY_SENSOR
 FINGER_SENSORS = grasp_cfg.FINGER_SENSORS
 SUPPORT_PAIRS = "support_object"
-DEFAULT_SCENE = CONFIGS_DIR / "release" / "scenes" / "tabletop_jenga_tower_wxai.json"
-DEFAULT_TASK = CONFIGS_DIR / "release" / "tasks" / "release_tower_wxai.json"
+DEFAULT_SCENE = CONFIGS_DIR / "release" / "scenes" / "jenga" / "tabletop_jenga_tower_wxai.json"
+DEFAULT_TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.json"
 
 
 def contact_sensor_name(target: str) -> str:

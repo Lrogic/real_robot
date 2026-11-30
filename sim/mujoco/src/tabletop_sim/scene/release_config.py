@@ -7,7 +7,7 @@ frame: origin on the support surface, z up, x/y turned by the anchor yaw. At
 every start state the anchor is sampled in a disk with a yaw range, and each
 relative object and the goal are placed at ``T_world_anchor @ pose_in_anchor``.
 
-Release task JSON layout (see ``configs/release/tasks/release_bridge_wxai.json``,
+Release task JSON layout (see ``configs/release/tasks/jenga/release_bridge_wxai.json``,
 which lists every option)::
 
   {

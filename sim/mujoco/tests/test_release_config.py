@@ -12,11 +12,13 @@ from tabletop_sim.scene.release_config import ReleaseTaskConfig, load_release_ta
 from tabletop_sim.tasks.release import starts
 
 RELEASE = CONFIGS_DIR / "release"
-TASKS = sorted((RELEASE / "tasks").glob("*.json"))
-TOWER_TASK = RELEASE / "tasks" / "release_tower_wxai.json"
-TOWER_SCENE = RELEASE / "scenes" / "tabletop_jenga_tower_wxai.json"
-BRIDGE_TASK = RELEASE / "tasks" / "release_bridge_wxai.json"
-BRIDGE_SCENE = RELEASE / "scenes" / "tabletop_jenga_bridge_wxai.json"
+TASKS = sorted((RELEASE / "tasks").glob("*/*.json"))
+JENGA_TASKS = RELEASE / "tasks" / "jenga"
+JENGA_SCENES = RELEASE / "scenes" / "jenga"
+TOWER_TASK = JENGA_TASKS / "release_tower_wxai.json"
+TOWER_SCENE = JENGA_SCENES / "tabletop_jenga_tower_wxai.json"
+BRIDGE_TASK = JENGA_TASKS / "release_bridge_wxai.json"
+BRIDGE_SCENE = JENGA_SCENES / "tabletop_jenga_bridge_wxai.json"
 
 
 def _load(tmp_path: Path, data: dict) -> ReleaseTaskConfig:
@@ -61,7 +63,7 @@ def test_checked_in_tasks_match_their_scenes(task_path, scene_path):
 
 def test_dataset_path_resolves_against_the_task_file():
   task = load_release_task_config(TOWER_TASK)
-  assert task.start.dataset == (TOWER_TASK.parent / "../../../data/release_starts/tower_wxai.pt").resolve()
+  assert task.start.dataset == (TOWER_TASK.parent / "../../../../data/release_starts/tower_wxai.pt").resolve()
 
 
 @pytest.mark.parametrize(
@@ -205,8 +207,8 @@ def test_stillness_scaling_is_off_except_in_the_wide_bridge():
 
 
 def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
-  base = json.loads((RELEASE / "tasks" / "release_bridge_wide_wxai.json").read_text())
-  fast = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_wxai.json").read_text())
+  base = json.loads((JENGA_TASKS / "release_bridge_wide_wxai.json").read_text())
+  fast = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_wxai.json").read_text())
   assert fast["timing"] == {**base["timing"], "control_hz": 10.0, "episode_steps": 75}
   # A per-event penalty doubles with the tick length: halved to keep its cost per event.
   assert fast["w_terminated"] == base["w_terminated"] / 2
@@ -217,17 +219,17 @@ def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
 
 
 def test_wide_bridge_10hz_close_adds_closeness_and_the_smoothness_curriculum():
-  smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
-  close = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").read_text())
+  smooth = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
+  close = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").read_text())
   changed = {"release_scale_by_closeness": True, "smoothness_curriculum": True, "w_released": 5.0}
   assert {k: close[k] for k in changed} == changed
   assert {**smooth, **changed} == close
-  assert load_release_task_config(RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").curriculum.enabled
+  assert load_release_task_config(JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").curriculum.enabled
 
 
 def test_wide_bridge_10hz_ramp_blends_stillness_with_longer_episodes_and_larger_actions():
-  close = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_close_wxai.json").read_text())
-  ramp = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_ramp_wxai.json").read_text())
+  close = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").read_text())
+  ramp = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_ramp_wxai.json").read_text())
   changed = {"release_stillness_curriculum": True}
   assert {k: ramp[k] for k in changed} == changed
   assert ramp["timing"] == {**close["timing"], "episode_steps": 150}  # 15 s at 10 Hz
@@ -237,8 +239,8 @@ def test_wide_bridge_10hz_ramp_blends_stillness_with_longer_episodes_and_larger_
 
 
 def test_wide_bridge_10hz_smooth_adds_action_rate():
-  fast = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_wxai.json").read_text())
-  smooth = json.loads((RELEASE / "tasks" / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
+  fast = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_wxai.json").read_text())
+  smooth = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
   changed = {"w_action_rate": -0.5, "w_joint_vel": -0.5}
   assert {k: smooth[k] for k in changed} == changed
   assert {**fast, **changed} == smooth

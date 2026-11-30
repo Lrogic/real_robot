@@ -23,8 +23,8 @@ from tabletop_sim.tasks.release.mdp import current_rows, placement, rewards, ter
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 DEVICE = "cuda:0"
-SCENE = CONFIGS_DIR / "release" / "scenes" / "tabletop_jenga_tower_wxai.json"
-TASK = CONFIGS_DIR / "release" / "tasks" / "release_tower_wxai.json"
+SCENE = CONFIGS_DIR / "release" / "scenes" / "jenga" / "tabletop_jenga_tower_wxai.json"
+TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.json"
 UPRIGHT_GRASP_CHECKPOINT = (
   PACKAGE_ROOT / "logs/rsl_rl/joint_friction-no_slip_interpolation/2026-11-19_14-33-28/model_999.pt"
 )

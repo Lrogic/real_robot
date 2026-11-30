@@ -12,7 +12,7 @@
     "anchor_yaw_range_deg": 30.0
   },
   "start": {
-    "dataset": "../../../data/release_starts/bridge_wide_wxai.pt",
+    "dataset": "../../../../data/release_starts/bridge_wide_wxai.pt",
     "ball_radius": 0.04,
     "min_height_above_goal": 0.01,
     "tcp_rotation_noise_std_deg": 3.0,
@@ -34,7 +34,7 @@
   "w_place": 1.0,
   "place_pos_scale": 30.0,
   "place_rot_scale": 2.0,
-  "w_released": 5.0,
+  "w_released": 2.0,
   "release_pos_tol": 0.01,
   "release_rot_tol_deg": 10.0,
   "release_max_closure": 0.5,
@@ -49,11 +49,11 @@
   "release_scale_by_stillness": true,
   "release_stillness_speed_scale": 11.0,
   "release_stillness_spin_scale": 0.5,
-  "release_scale_by_closeness": true,
-  "release_stillness_curriculum": true,
+  "release_scale_by_closeness": false,
+  "release_stillness_curriculum": false,
   "release_closeness_pos_scale": 30.0,
   "release_closeness_rot_scale": 2.0,
-  "smoothness_curriculum": true,
+  "smoothness_curriculum": false,
   "drop_below_goal_m": 0.03,
   "topple_tilt_deg": 30.0,
   "topple_displacement_m": 0.03,
@@ -67,11 +67,11 @@
   "timing": {
     "sim_dt": 0.002,
     "control_hz": 10.0,
-    "episode_steps": 150
+    "episode_steps": 75
   },
   "action": {
-    "ee_pos_scale": 0.02,
-    "ee_rot_scale": 0.1,
+    "ee_pos_scale": 0.01,
+    "ee_rot_scale": 0.05,
     "joint_delta_scale": 0.1,
     "gripper_delta_scale": 0.01,
     "gripper_goal_time_s": 0.5,

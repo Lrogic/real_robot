@@ -9,7 +9,7 @@ and why the start-state transport loses about half its attempts. Results are fro
 2026-11-27.
 
 Code: `sim/mujoco/src/tabletop_sim/tasks/release/`, task schema in `scene/release_config.py`,
-start states from `scripts/generate_release_starts.py`. Configs: `configs/release/{scenes,tasks}`.
+start states from `scripts/generate_release_starts.py`. Configs: `configs/release/{scenes,tasks}/<object>/`.
 
 ## How the release task works
 
