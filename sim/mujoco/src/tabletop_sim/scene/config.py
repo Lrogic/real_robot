@@ -102,21 +102,41 @@ class CameraConfig:
     )
 
 
+COLLISION_MESH_EXTENSIONS = (".obj", ".stl")
+
+
+def _resolve_collision_mesh_dir(where: str, directory: Path) -> tuple[Path, ...]:
+  """Sorted convex-part mesh files inside ``directory``."""
+  parts = tuple(
+    sorted(
+      p for p in directory.iterdir()
+      if p.is_file() and p.suffix.lower() in COLLISION_MESH_EXTENSIONS
+    )
+  )
+  if not parts:
+    raise ConfigError(
+      f"{where}: collision mesh directory has no {COLLISION_MESH_EXTENSIONS} files: {directory}"
+    )
+  return parts
+
+
 @dataclass(frozen=True)
 class ObjectConfig:
   """One scene object.
 
   ``size`` depends on the primitive: box = full extents [x, y, z];
   sphere = [radius]; cylinder / capsule = [radius, full height]. Meshes use
-  ``asset_path`` (visual) and optional ``collision_asset_path`` (collision is the
-  convex hull MuJoCo computes for mesh geoms) with ``scale``. Optional
-  ``collision_size`` replaces that hull with a box of those full extents, in the
-  mesh frame. Optional ``texture_path`` is a diffuse image for the visual mesh.
-  When it is set it replaces ``color``; otherwise the geom uses ``color``.
-  Optional ``solref`` / ``solimp`` set the collision geom's MuJoCo contact
-  parameters (None keeps MuJoCo's defaults, solref [0.02, 1], whose ~20 ms time
-  constant lets a light object sink several mm into what it lands on). Explicit
-  contact pairs mix them from the two geoms like dynamic contacts.
+  ``asset_path`` (visual) and optional ``collision_asset_path`` (a single mesh
+  file, or a directory of convex-part mesh files) or ``collision_asset_paths``
+  (an explicit list of convex-part mesh files) with ``scale``; each mesh geom
+  collides as its convex hull. Optional ``collision_size`` replaces that hull
+  with a box of those full extents, in the mesh frame. Optional ``texture_path``
+  is a diffuse image for the visual mesh. When it is set it replaces ``color``;
+  otherwise the geom uses ``color``. Optional ``solref`` / ``solimp`` set the
+  collision geom's MuJoCo contact parameters (None keeps MuJoCo's defaults,
+  solref [0.02, 1], whose ~20 ms time constant lets a light object sink several
+  mm into what it lands on). Explicit contact pairs mix them from the two geoms
+  like dynamic contacts.
   """
 
   name: str
@@ -126,6 +146,8 @@ class ObjectConfig:
   size: tuple[float, ...] = ()
   asset_path: Path | None = None
   collision_asset_path: Path | None = None
+  collision_asset_paths: tuple[Path, ...] = ()
+  """Resolved collision mesh file(s) for mesh objects without ``collision_size``."""
   texture_path: Path | None = None
   collision_size: tuple[float, ...] = ()
   """Full box extents [x, y, z] used instead of the mesh convex hull."""
@@ -136,6 +158,13 @@ class ObjectConfig:
   color: tuple[float, float, float, float] = (0.6, 0.6, 0.6, 1.0)
   solref: tuple[float, float] | None = None
   solimp: tuple[float, float, float, float, float] | None = None
+
+  @property
+  def num_collision_geoms(self) -> int:
+    """Number of collision geoms ``object_spec`` creates for this object."""
+    if self.primitive == "mesh" and not self.collision_size:
+      return len(self.collision_asset_paths) or 1
+    return 1
 
   @classmethod
   def from_dict(cls, data: dict[str, Any], base_dir: Path) -> ObjectConfig:
@@ -165,25 +194,65 @@ class ObjectConfig:
     size_dims = {"box": 3, "sphere": 1, "cylinder": 2, "capsule": 2}
     size: tuple[float, ...] = ()
     asset_path = collision_asset_path = texture_path = None
+    collision_asset_paths: tuple[Path, ...] = ()
     collision_size: tuple[float, ...] = ()
     raw_texture = data.get("texture_path")
     raw_collision_size = data.get("collision_size")
+    raw_collision_path = data.get("collision_asset_path")
+    raw_collision_paths = data.get("collision_asset_paths")
     if raw_texture is not None and primitive != "mesh":
       raise ConfigError(f"{where}: 'texture_path' is only valid for mesh objects")
     if raw_collision_size is not None and primitive != "mesh":
       raise ConfigError(f"{where}: 'collision_size' is only valid for mesh objects")
+    if raw_collision_path is not None and primitive != "mesh":
+      raise ConfigError(f"{where}: 'collision_asset_path' is only valid for mesh objects")
+    if raw_collision_paths is not None and primitive != "mesh":
+      raise ConfigError(f"{where}: 'collision_asset_paths' is only valid for mesh objects")
+    if raw_collision_path is not None and raw_collision_paths is not None:
+      raise ConfigError(
+        f"{where}: specify at most one of 'collision_asset_path' and 'collision_asset_paths'"
+      )
+    if raw_collision_size is not None and (
+      raw_collision_path is not None or raw_collision_paths is not None
+    ):
+      raise ConfigError(
+        f"{where}: 'collision_size' cannot be combined with "
+        "'collision_asset_path' or 'collision_asset_paths'"
+      )
     if primitive == "mesh":
       if "asset_path" not in data:
         raise ConfigError(f"{where}: mesh objects need 'asset_path'")
       asset_path = (base_dir / data["asset_path"]).resolve()
-      collision_asset_path = (
-        (base_dir / data["collision_asset_path"]).resolve()
-        if data.get("collision_asset_path")
-        else asset_path
-      )
-      for p in (asset_path, collision_asset_path):
-        if not p.exists():
-          raise ConfigError(f"{where}: mesh file not found: {p}")
+      if not asset_path.is_file():
+        raise ConfigError(f"{where}: mesh file not found: {asset_path}")
+      if raw_collision_paths is not None:
+        if (
+          not isinstance(raw_collision_paths, list)
+          or not raw_collision_paths
+          or any(not isinstance(p, str) or not p for p in raw_collision_paths)
+        ):
+          raise ConfigError(
+            f"{where}: 'collision_asset_paths' must be a non-empty list of path strings"
+          )
+        resolved = tuple((base_dir / p).resolve() for p in raw_collision_paths)
+        for p in resolved:
+          if not p.is_file():
+            raise ConfigError(f"{where}: collision mesh file not found: {p}")
+        collision_asset_paths = resolved
+        collision_asset_path = resolved[0] if len(resolved) == 1 else None
+      elif raw_collision_path is not None:
+        if not isinstance(raw_collision_path, str) or not raw_collision_path:
+          raise ConfigError(f"{where}: 'collision_asset_path' must be a non-empty string")
+        collision_asset_path = (base_dir / raw_collision_path).resolve()
+        if collision_asset_path.is_dir():
+          collision_asset_paths = _resolve_collision_mesh_dir(where, collision_asset_path)
+        elif collision_asset_path.is_file():
+          collision_asset_paths = (collision_asset_path,)
+        else:
+          raise ConfigError(f"{where}: mesh file not found: {collision_asset_path}")
+      else:
+        collision_asset_path = asset_path
+        collision_asset_paths = (asset_path,)
       if raw_texture is not None:
         if not isinstance(raw_texture, str) or not raw_texture:
           raise ConfigError(f"{where}: 'texture_path' must be a non-empty string")
@@ -231,6 +300,7 @@ class ObjectConfig:
       size=size,
       asset_path=asset_path,
       collision_asset_path=collision_asset_path,
+      collision_asset_paths=collision_asset_paths,
       texture_path=texture_path,
       collision_size=collision_size,
       scale=scale,  # type: ignore[arg-type]

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -71,6 +73,39 @@ def _box_mesh(extents: tuple[float, ...]) -> tuple[list[float], list[int]]:
   return verts.ravel().tolist(), faces
 
 
+@functools.lru_cache(maxsize=64)
+def _unit_density_mesh_volume(
+  files_key: tuple[tuple[Path, int, int], ...], scale: tuple[float, float, float]
+) -> float:
+  """Total convex-hull volume of ``files_key`` at ``scale`` (MuJoCo's own
+  density=1.0 compiled mass), used to convert a target total ``mass`` into an
+  exact volume-weighted density across unequal convex pieces."""
+  spec = mujoco.MjSpec()
+  body = spec.worldbody.add_body(name="vol")
+  body.add_freejoint(name="vol_joint")
+  scale_list = list(scale)
+  for i, (path, _, _) in enumerate(files_key):
+    mesh_name = f"m_{i:02d}"
+    spec.add_mesh(name=mesh_name, file=str(path), scale=scale_list)
+    body.add_geom(
+      name=mesh_name,
+      type=mujoco.mjtGeom.mjGEOM_MESH,
+      meshname=mesh_name,
+      density=1.0,
+    )
+  model = spec.compile()
+  vol = float(model.body_mass[1])
+  if vol <= 0.0:
+    raise ConfigError(
+      f"collision meshes {[str(p) for p, _, _ in files_key]} have non-positive volume"
+    )
+  return vol
+
+
+def _mesh_files_key(paths: tuple[Path, ...]) -> tuple[tuple[Path, int, int], ...]:
+  return tuple((p, (st := p.stat()).st_mtime_ns, st.st_size) for p in paths)
+
+
 def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.MjSpec:
   """MjSpec of one object. ``size_scale`` builds a size variant of a mesh
   object: every mesh is scaled by ``size_scale`` on top of ``obj.scale``, a
@@ -97,7 +132,7 @@ def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.Mj
     common["density"] = obj.density
 
   if obj.primitive == "mesh":
-    assert obj.asset_path is not None and obj.collision_asset_path is not None
+    assert obj.asset_path is not None
     spec.add_mesh(name=f"{obj.name}_visual", file=str(obj.asset_path), scale=scale)
     body.add_geom(
       name=f"{obj.name}_visual",
@@ -114,14 +149,17 @@ def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.Mj
       spec.add_mesh(
         name=f"{obj.name}_collision", uservert=uservert, userface=userface, scale=scale
       )
-      collision = dict(
+      body.add_geom(
         name=f"{obj.name}_collision",
         type=mujoco.mjtGeom.mjGEOM_MESH,
         meshname=f"{obj.name}_collision",
+        rgba=list(obj.color[:3]) + [0.0],
+        group=3,
+        **common,
       )
     elif obj.collision_size:
       sx, sy, sz = obj.scale
-      collision = dict(
+      body.add_geom(
         name=f"{obj.name}_collision",
         type=mujoco.mjtGeom.mjGEOM_BOX,
         size=[
@@ -129,22 +167,45 @@ def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.Mj
           obj.collision_size[1] * sy / 2,
           obj.collision_size[2] * sz / 2,
         ],
+        rgba=list(obj.color[:3]) + [0.0],
+        group=3,
+        **common,
       )
     else:
-      spec.add_mesh(
-        name=f"{obj.name}_collision", file=str(obj.collision_asset_path), scale=scale
+      collision_paths = obj.collision_asset_paths or (
+        (obj.collision_asset_path,) if obj.collision_asset_path is not None else ()
       )
-      collision = dict(
-        name=f"{obj.name}_collision",
-        type=mujoco.mjtGeom.mjGEOM_MESH,
-        meshname=f"{obj.name}_collision",
-      )
-    body.add_geom(
-      **collision,
-      rgba=list(obj.color[:3]) + [0.0],
-      group=3,
-      **common,
-    )
+      assert collision_paths, f"object {obj.name!r}: missing collision mesh path(s)"
+      if len(collision_paths) == 1:
+        spec.add_mesh(
+          name=f"{obj.name}_collision", file=str(collision_paths[0]), scale=scale
+        )
+        body.add_geom(
+          name=f"{obj.name}_collision",
+          type=mujoco.mjtGeom.mjGEOM_MESH,
+          meshname=f"{obj.name}_collision",
+          rgba=list(obj.color[:3]) + [0.0],
+          group=3,
+          **common,
+        )
+      else:
+        part_common = dict(common)
+        if obj.mass is not None:
+          part_common.pop("mass")
+          vol_1 = _unit_density_mesh_volume(_mesh_files_key(collision_paths), obj.scale)
+          # Constant density scales mass by s**3 and inertia by s**5 automatically.
+          part_common["density"] = obj.mass / vol_1
+        for i, path in enumerate(collision_paths):
+          part_name = f"{obj.name}_collision_{i:02d}"
+          spec.add_mesh(name=part_name, file=str(path), scale=scale)
+          body.add_geom(
+            name=part_name,
+            type=mujoco.mjtGeom.mjGEOM_MESH,
+            meshname=part_name,
+            rgba=list(obj.color[:3]) + [0.0],
+            group=3,
+            **part_common,
+          )
   else:
     body.add_geom(
       name=f"{obj.name}_geom",

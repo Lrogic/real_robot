@@ -53,8 +53,20 @@ DEFAULT_TASK = CONFIGS_DIR / "grasp" / "tasks" / "jenga" / "grasp_wxai.json"
 # rows per contact, and a gripped box can touch the fingers and table at once.
 NCONMAX_PER_OBJECT = 32
 NJMAX_PER_OBJECT = 192
+# Extra per-world budget for each additional collision geom on a compound mesh
+# (e.g. convex-decomposed non-convex objects under condim-6 pairs).
+NCONMAX_PER_EXTRA_GEOM = 8
+NJMAX_PER_EXTRA_GEOM = 48
 GRIPPER_PAIRS = "gripper_object"
 TABLE_PAIRS = "table_object"
+
+
+def contact_budgets(scene: SceneConfig) -> tuple[int, int]:
+  """Per-world ``(nconmax, njmax)`` scaled by objects and compound collision parts."""
+  extra_geoms = sum(max(0, o.num_collision_geoms - 1) for o in scene.objects)
+  nconmax = NCONMAX_PER_OBJECT * len(scene.objects) + 32 + NCONMAX_PER_EXTRA_GEOM * extra_geoms
+  njmax = NJMAX_PER_OBJECT * len(scene.objects) + 128 + NJMAX_PER_EXTRA_GEOM * extra_geoms
+  return nconmax, njmax
 
 
 # action_space -> (arm control, gripper mode).
@@ -577,6 +589,7 @@ def make_grasp_env_cfg_from_configs(
   if dr.action_hold_probability > 0:
     commands[ACTION_HOLD_NAME] = mdp.ActionHoldCfg(probability=dr.action_hold_probability)
 
+  nconmax, njmax = contact_budgets(scene)
   return ManagerBasedRlEnvCfg(
     scene=SceneCfg(
       num_envs=num_envs,
@@ -598,8 +611,8 @@ def make_grasp_env_cfg_from_configs(
     metrics=metrics,
     viewer=_viewer(scene.camera),
     sim=SimulationCfg(
-      nconmax=NCONMAX_PER_OBJECT * len(scene.objects) + 32,
-      njmax=NJMAX_PER_OBJECT * len(scene.objects) + 128,
+      nconmax=nconmax,
+      njmax=njmax,
       mujoco=MujocoCfg(
         timestep=timing.sim_dt,
         integrator=emb.integrator,
