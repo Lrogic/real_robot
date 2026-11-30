@@ -1,11 +1,15 @@
 # Arm-level settings of the real-robot policy session, shared by every option (grasp, transport,
-# release): one arm, one IK, one tracked block. Each option's own settings are in its config.yaml.
-# Relative paths are relative to this file. Lengths in metres.
+# release): one arm, one IK. Each option's own settings are in its config.yaml; the grasp option's
+# also names the tracked object and its symmetry. Relative paths are relative to this file.
+# Lengths in metres.
 
 options:
   # Each option's own config. --manipulation grasp runs [grasp]; --manipulation sequence runs
   # [grasp, transport, release]. Relative paths are relative to this file.
-  grasp: options/grasp/config.yaml
+  # The grasp config is per object (options/grasp/<object>/config.yaml), as the sim's
+  # configs/grasp/{scenes,tasks}/<object>/. A sequence needs a grasp of the release's object.
+  # grasp: options/grasp/jenga/config.yaml
+  grasp: options/grasp/tape/config.yaml
   transport: options/transport/config.yaml
   release: options/release/config.yaml
 
@@ -13,15 +17,6 @@ release_goal:
   # The release goal demonstrated with --pick-goal (the block's clicked pose), in the run folder;
   # runs without --pick-goal reuse it.
   file: release_goal.json
-
-object:
-  # Tracked object to build observations for. null finds the one whose saved mesh is the
-  # scene's manipulated-object mesh; otherwise a vision run object folder name (obj0, ...).
-  tracked_name: obj1
-  # 180 deg turns about the mesh's local axes leave the block unchanged. The jenga mesh
-  # origin is its box centre and its axes are the box axes (object_frame experiment).
-  symmetry: box
-  box_center: [0.0, 0.0, 0.0]
 
 embodiment:
   # EmbodimentCfg.gripper_open / gripper_closed / ready_joint_pos of the scene's embodiment

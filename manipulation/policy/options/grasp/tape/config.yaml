@@ -1,0 +1,34 @@
+# The grasp option for the tape roll: the MuJoCo grasp/lift/hold policy and the tracked roll.
+# Relative paths are relative to this file. The arm-level settings (control, IK, safety) are in
+# ../../../config.yaml. Only --manipulation grasp: the release policy is trained on the jenga block.
+
+sim:
+  # The scene and task the policy was trained on (see ../jenga/config.yaml). null reads the copies
+  # the checkpoint's run saved (<run>/params/scene.json, task.json); the scene's mesh path resolves
+  # against the folder of the scene it was trained from (params/source.json).
+  # Tape roll lying flat (axis along base z), base 8.1 mm above the table: needs both arms' joint
+  # offsets set (docs/arm_joint_offsets.md).
+  scene: null
+  task: null
+
+object:
+  # null finds the tracked object whose saved mesh is the scene's tape mesh
+  # (assets/meshes/tape_adjusted/mesh.obj); otherwise a vision run object folder name (obj0, ...).
+  tracked_name: null
+  # The roll looks the same turned about its axis and flipped over, but no symmetry is applied:
+  # the policy sees the tracked pose as given. Training resets turn the roll by up to +-180 deg
+  # about its axis, so every turn about it is in the training range; a pose tracked upside down
+  # is not.
+  symmetry: none
+
+policy:
+  # rsl_rl checkpoint (actor weights and observation normalizer). The run's params/env.yaml
+  # and params/agent.yaml are checked against the scene, the task and this file at startup.
+  # grasp_tape_10hz: the GRASP_TERMS layout (smooth_relative_v2 off). The v2 run
+  # (grasp_tape_10hz_v2) has another actor layout that the real side does not build yet.
+  checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/grasp_tape_10hz/2026-11-29_19-02-22/model_1499.pt
+
+success:
+  # As ../jenga/config.yaml: the roll within the task's lift_threshold of the lift goal on this
+  # many not-untrusted ticks in a row; fails when episode_steps sent steps run out first.
+  success_ticks: 5

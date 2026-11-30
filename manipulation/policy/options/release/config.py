@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from ...config import ArmConfig, SkillConfig
+from ..grasp.config import manipulated_mesh
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class ReleaseConfig(SkillConfig):
     success_ticks: int            # consecutive passing ticks for success
     max_closure: float            # release_max_closure: the gripper counts as open at or below this closure
     clear_distance_m: float       # the TCP this far, in the block frame, from where it held the block
+    mesh_path: Path               # the scene's manipulated-object mesh (a sequence's grasp must pick it up)
     # Where training episodes start (the task's start): the block within start_ball_radius of the
     # goal and at least start_min_height above it. Release starts there; transport ends there.
     start_ball_radius: float = 0.04
@@ -44,7 +46,8 @@ class ReleaseConfig(SkillConfig):
     def load(cls, arm: ArmConfig, path: Optional[Path] = None) -> "ReleaseConfig":
         if path is None and "release" not in arm.options:
             raise ValueError(f"{arm.path}: options.release is not set")
-        raw, _scene, task, common = SkillConfig.read(path or arm.options["release"], arm)
+        raw, scene, task, common = SkillConfig.read(path or arm.options["release"], arm)
+        _name, mesh_path, _obj = manipulated_mesh(scene, common["scene_dir"], common["scene_path"])
         symmetry = task["relative_placement"].get("goal_symmetry", "box")
         if symmetry != "box":
             raise ValueError(f"{common['task_path']}: goal_symmetry {symmetry!r}; only 'box' is deployed")
@@ -63,5 +66,5 @@ class ReleaseConfig(SkillConfig):
                    rot_tol_deg=float(task["release_rot_tol_deg"]),
                    success_ticks=int(success.get("success_ticks", 5)),
                    max_closure=float(task.get("release_max_closure", 0.5)),
-                   clear_distance_m=float(success.get("clear_distance_m", 0.02)),
+                   clear_distance_m=float(success.get("clear_distance_m", 0.02)), mesh_path=mesh_path,
                    start_ball_radius=ball_radius, start_min_height=min_height)

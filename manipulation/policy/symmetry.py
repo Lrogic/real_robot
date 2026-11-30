@@ -4,6 +4,7 @@ A symmetry is a mesh-frame transform S with T @ S showing the same geometry as T
 (a Jenga block) the proper symmetries are the identity and 180 deg turns about the three box
 axes through the box centre. FoundationPose may lock onto any of them; the policy only saw
 the orientations its training resets produced, so the one closest to a reference is reported.
+An object with symmetry "none" has only the identity: its tracked pose is used as given.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from typing import Sequence, Tuple
 import numpy as np
 
 BOX_SYMMETRY_NAMES = ("identity", "flip_x", "flip_y", "flip_z")
+# object.symmetry of a grasp config -> the names of its symmetries, in symmetries() order.
+SYMMETRY_NAMES = {"box": BOX_SYMMETRY_NAMES, "none": ("identity",)}
 
 
 def rotation_angle(Ra, Rb) -> float:
@@ -46,6 +49,16 @@ def box_symmetries(center=(0.0, 0.0, 0.0), axes=np.eye(3)) -> Tuple[np.ndarray, 
         flip[:3, :3] = half_turn(np.eye(3)[k])
         out.append(C @ flip @ C_inv)
     return tuple(out)
+
+
+def symmetries(kind: str, box_center=(0.0, 0.0, 0.0)) -> Tuple[np.ndarray, ...]:
+    """The mesh-frame symmetries of an object.symmetry kind: box (box_symmetries about box_center),
+    or none (the identity only: the tracked pose is used as given)."""
+    if kind == "box":
+        return box_symmetries(box_center)
+    if kind == "none":
+        return (np.eye(4),)
+    raise ValueError(f"object.symmetry must be one of {sorted(SYMMETRY_NAMES)}, got {kind!r}")
 
 
 def candidates(T, symmetries: Sequence[np.ndarray]) -> Tuple[np.ndarray, ...]:

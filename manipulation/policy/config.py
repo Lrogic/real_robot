@@ -1,6 +1,6 @@
 """Load policy/config.yaml (the arm-level settings every option shares) and the common part of a
-trained skill's config (its scene, task and checkpoint), which options/grasp and options/release
-extend."""
+trained skill's config (its scene, task and checkpoint), which options/grasp (one config per object,
+options/grasp/<object>/config.yaml) and options/release extend."""
 
 from __future__ import annotations
 
@@ -155,15 +155,14 @@ class LoggingConfig:
 
 @dataclass(frozen=True)
 class ArmConfig:
-    """policy/config.yaml: one arm, one IK and one tracked block, shared by every option."""
+    """policy/config.yaml: one arm and one IK, shared by every option. The tracked object is the grasp
+    option's (options/grasp/<object>/config.yaml)."""
     path: Path
     robot: dict
     gripper_open: float
     gripper_closed: float
     ready_joint_pos: np.ndarray   # arm joints of EmbodimentCfg.ready_joint_pos, rad
     ready_gripper: float          # its carriage position, m
-    tracked_name: Optional[str]
-    box_center: np.ndarray
     episode_key: str
     control: ControlConfig
     sim_ik: SimIkConfig
@@ -203,9 +202,9 @@ class ArmConfig:
         keys = [episode_key, *control.keys().values()]
         if len(set(keys)) != len(keys) or any(len(k) != 1 or k == "q" for k in keys):
             raise ValueError(f"episode and control keys must be distinct single characters other than q: {keys}")
-        obj = raw.get("object") or {}
-        if obj.get("symmetry", "box") != "box":
-            raise ValueError("object.symmetry: only 'box' is implemented")
+        if "object" in raw:
+            raise ValueError(f"{path}: the object section is in the grasp option's config "
+                             "(options/grasp/<object>/config.yaml), not the arm config")
         options = {name: resolve_path(base, p) for name, p in (raw.get("options") or {}).items()}
         unknown = set(options) - set(OPTION_NAMES)
         if unknown or "grasp" not in options:
@@ -217,8 +216,6 @@ class ArmConfig:
             gripper_closed=float(emb["gripper_closed"]),
             ready_joint_pos=ready,
             ready_gripper=float(emb["ready_gripper"]),
-            tracked_name=obj.get("tracked_name"),
-            box_center=np.asarray(obj.get("box_center", [0, 0, 0]), dtype=np.float64),
             episode_key=episode_key,
             control=control,
             sim_ik=sim_ik,

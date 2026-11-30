@@ -64,7 +64,6 @@ from .options.grasp.option import GraspOption
 from .options.sequence import ACTIVE, IDLE, PENDING, OptionSequence
 from .policy_log import LOG_FILE, PolicyLog, format_summary
 from .robot_state import resolve_robot_identity
-from .symmetry import BOX_SYMMETRY_NAMES
 from .trust import Trust, TrustTracker
 
 TCP_COLOR, GOAL_COLOR, MESSAGE_COLOR = (0, 255, 0), (255, 0, 255), (255, 220, 0)
@@ -129,7 +128,7 @@ class PolicySession:
         self.ik = ik
         self.save_path = save_path
         self.stats_every_s = stats_every_s
-        self.pose = ObjectPose(cfg.box_center, grasp.T_base_initial[:3, :3])
+        self.pose = ObjectPose(grasp.box_center, grasp.T_base_initial[:3, :3], grasp.symmetry)
         self.trust = TrustTracker()
         self.schedule = TickSchedule(1.0 / self.control.tick_period_s)
         self.keys = {"episode": ord(cfg.episode_key), "ready": ord(cfg.control.ready_key),
@@ -282,7 +281,7 @@ class PolicySession:
             "object_pose_raw": _pose7(T_raw), "object_pose_corrected": _pose7(ctx.T_obj),
             "T_base_object_raw": _list(T_raw),
             "symmetry_index": None if ctx.choice is None else ctx.choice.index,
-            "symmetry": None if ctx.choice is None else BOX_SYMMETRY_NAMES[ctx.choice.index],
+            "symmetry": None if ctx.choice is None else self.pose.names[ctx.choice.index],
             "symmetry_angles_deg": None if ctx.choice is None else np.degrees(ctx.choice.angles_rad).tolist(),
             "symmetry_reference": ctx.reference,
             "goal": _list(s.goal),
@@ -371,7 +370,7 @@ class PolicySession:
                   f"{'-' if rate is None else f'{rate:.1f}'}/{1.0 / c.tick_period_s:g} Hz",
                   STATE_COLORS.get(c.state, (235, 235, 235)))]
         if ctx is not None:
-            sym = "-" if ctx.choice is None else BOX_SYMMETRY_NAMES[ctx.choice.index]
+            sym = "-" if ctx.choice is None else self.pose.names[ctx.choice.index]
             line = f"{self._object_name} trust {ctx.trust.value} | symmetry {sym}"
             terms = {} if step is None else step.terms
             if "gripper_width" in terms:
@@ -566,22 +565,24 @@ class PolicySession:
                 cv2.line(vis, origin, tip, color, 2, cv2.LINE_AA)
 
     def _resolve_object(self, tracker) -> None:
-        """The tracked block: config tracked_name, else the one whose mesh is the grasp scene's."""
+        """The tracked object: the grasp config's tracked_name, else the one whose mesh is the grasp scene's."""
         from pipeline.run_folder import load_run
 
         meshes = {o.name: o.mesh_path for o in load_run(self.save_path).objects}
         names = [t.name for t in tracker.objects]
         want = _file_digest(self.grasp.mesh_path)
-        if self.cfg.tracked_name is not None:
-            if self.cfg.tracked_name not in names:
-                raise ValueError(f"object.tracked_name {self.cfg.tracked_name!r} is not tracked; tracked: {names}")
-            name = self.cfg.tracked_name
+        tracked_name = self.grasp.tracked_name
+        if tracked_name is not None:
+            if tracked_name not in names:
+                raise ValueError(f"{self.grasp.path}: object.tracked_name {tracked_name!r} is not tracked; "
+                                 f"tracked: {names}")
+            name = tracked_name
         else:
             matches = [n for n in names if meshes.get(n) is not None and _file_digest(meshes[n]) == want]
             if len(matches) != 1:
                 raise ValueError(f"{len(matches)} tracked objects use the scene mesh {self.grasp.mesh_path} "
                                  f"(tracked: { {n: str(meshes.get(n)) for n in names} }); "
-                                 "set object.tracked_name in the policy config")
+                                 f"set object.tracked_name in {self.grasp.path}")
             name = matches[0]
         same_mesh = meshes.get(name) is not None and _file_digest(meshes[name]) == want
         if not same_mesh:
@@ -655,6 +656,9 @@ def build_options(cfg: ArmConfig, grasp_cfg: GraspConfig, mode: str, control: ct
                 raise ValueError(f"{cfg.path}: options.{name} is not set")
         release_cfg = ReleaseConfig.load(cfg)
         release_cfg.check_matches(grasp_cfg)
+        if release_cfg.mesh_path != grasp_cfg.mesh_path:
+            raise ValueError(f"{release_cfg.path}: the release moves {release_cfg.mesh_path}, but the grasp "
+                             f"({grasp_cfg.path}) picks up {grasp_cfg.mesh_path}")
         if release_cfg.checkpoint is None:
             raise ValueError(f"{release_cfg.path}: policy.checkpoint is not set")
         release_terms = release_layout(release_cfg.checkpoint)

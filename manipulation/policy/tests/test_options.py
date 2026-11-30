@@ -169,7 +169,7 @@ def _block(cfg):
 
 def test_grasp_succeeds_after_a_streak_before_its_episode_ends(arm):
     option = _grasp(arm)
-    pose = ObjectPose(arm.box_center, option.cfg.T_base_initial[:3, :3])
+    pose = ObjectPose(option.cfg.box_center, option.cfg.T_base_initial[:3, :3])
     T_block = _block(option.cfg)
     T_tcp = obs.make_T(np.eye(3), [0.25, 0.0, 0.17])
     assert option.start(_ctx(pose, T_block, T_tcp, trust=Trust.UNTRUSTED)) is not None
@@ -195,7 +195,7 @@ def test_grasp_succeeds_after_a_streak_before_its_episode_ends(arm):
 
 def test_grasp_fails_when_its_episode_runs_out(arm):
     option = _grasp(arm, episode_steps=3)
-    pose = ObjectPose(arm.box_center, option.cfg.T_base_initial[:3, :3])
+    pose = ObjectPose(option.cfg.box_center, option.cfg.T_base_initial[:3, :3])
     T_block, T_tcp = _block(option.cfg), obs.make_T(np.eye(3), [0.25, 0.0, 0.17])
     option.start(_ctx(pose, T_block, T_tcp))
     for _ in range(3):
@@ -240,7 +240,7 @@ def test_each_policy_option_uses_its_own_action_scales(arm):
     release_cfg = replace(ReleaseConfig.load(arm), ee_pos_scale=0.03, ee_rot_scale=0.2)
     grasp, release = GraspOption(grasp_cfg, ConstActor(action), 1.0), ReleaseOption(release_cfg, ConstActor(action), 1.0)
     T_tcp = obs.make_T(np.diag([1.0, -1.0, -1.0]), [0.3, 0.0, 0.12])
-    pose = ObjectPose(arm.box_center, grasp_cfg.T_base_initial[:3, :3])
+    pose = ObjectPose(grasp_cfg.box_center, grasp_cfg.T_base_initial[:3, :3])
     T_block = _block(grasp_cfg)
     assert grasp.start(_ctx(pose, T_block, T_tcp)) is None
     goal = obs.make_T(np.eye(3), [0.3, 0.0, 0.08])

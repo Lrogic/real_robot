@@ -14,7 +14,6 @@ from typing import Optional
 import numpy as np
 
 from ... import observations as obs
-from ...symmetry import BOX_SYMMETRY_NAMES
 from ..base import PolicyOption, TickContext
 from .config import GraspConfig
 
@@ -33,7 +32,7 @@ class GraspOption(PolicyOption):
         choice = ctx.pose.restart(ctx.T_raw, ctx.frame_number)
         self.initial = choice.T
         self.goal = choice.T[:3, 3] + np.array([0.0, 0.0, self.cfg.target_lift_height])
-        self._start_info = {"symmetry_index": choice.index, "symmetry": BOX_SYMMETRY_NAMES[choice.index],
+        self._start_info = {"symmetry_index": choice.index, "symmetry": ctx.pose.names[choice.index],
                             "symmetry_angles_deg": np.degrees(choice.angles_rad).tolist(),
                             "T_base_object_raw": ctx.T_raw.tolist(), "T_base_object_initial": choice.T.tolist(),
                             "goal": self.goal.tolist()}

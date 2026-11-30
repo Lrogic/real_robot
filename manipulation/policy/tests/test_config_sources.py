@@ -1,4 +1,4 @@
-"""A skill config (options/grasp/config.yaml) takes the scene and task from sim.scene / sim.task, or, when one is null,
+"""A skill config (options/grasp/<object>/config.yaml) takes the scene and task from sim.scene / sim.task, or, when one is null,
 from the copy train.py saved in the checkpoint's run folder (params/scene.json, task.json).
 
   /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests/test_config_sources.py

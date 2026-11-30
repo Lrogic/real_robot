@@ -1,7 +1,7 @@
 """The tracked block's symmetry-corrected pose, shared by every option of the session.
 
 FoundationPose may report any of the box's symmetric poses; observations use the one closest
-to a reference orientation:
+to a reference orientation (an object with symmetry "none" has only its tracked pose):
   - after reset() (each new sequence) and until the first trusted pose, the training reset
     orientation; restart() picks a pose against it and makes that pose the reference (the
     grasp option's start);
@@ -18,12 +18,13 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from .symmetry import SymmetryChoice, box_symmetries, select_closest
+from .symmetry import SYMMETRY_NAMES, SymmetryChoice, select_closest, symmetries
 
 
 class ObjectPose:
-    def __init__(self, box_center, R_training: np.ndarray):
-        self.symmetries = box_symmetries(box_center)
+    def __init__(self, box_center, R_training: np.ndarray, symmetry: str = "box"):
+        self.symmetries = symmetries(symmetry, box_center)
+        self.names = SYMMETRY_NAMES[symmetry]
         self.R_training = np.asarray(R_training, dtype=np.float64)
         self.last_trusted: Optional[np.ndarray] = None
         self.last_trusted_frame: Optional[int] = None
