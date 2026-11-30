@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum
 from tabletop_sim.tasks.grasp.mdp import rewards as grasp_rewards
+from tabletop_sim.tasks.grasp.mdp.rewards import action_rate_clipped, joint_vel_l2  # noqa: F401 (shared with grasp)
 from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
-from tabletop_sim.tasks.release.mdp import observations, task_state
+from tabletop_sim.tasks.release.mdp import task_state
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -120,21 +120,3 @@ def release_moving(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEn
   object (about 1 when it moves at ~0.1 m/s or spins at ~1 rad/s, about 0 at
   rest); 0 on every other step. Use with a nonpositive weight."""
   return gripper_opened(env, action_name).float() * (1.0 - task_state.stillness(env, object_cfg))
-
-
-def action_rate_clipped(env: ManagerBasedRlEnv, action_name: str, by_difficulty: bool = False) -> torch.Tensor:
-  """Sum over one action term's dims of (clip(a_t) - clip(a_{t-1}))^2, with clip to [-1, 1]:
-  the change the term actually applies. mjlab's ``action_rate_l2`` reads the raw policy output,
-  which is unbounded."""
-  mgr = env.action_manager
-  sl = observations.action_term_slice(env, action_name)
-  a, prev = mgr.action[:, sl].clamp(-1.0, 1.0), mgr.prev_action[:, sl].clamp(-1.0, 1.0)
-  out = torch.sum(torch.square(a - prev), dim=1)
-  return out * curriculum.episode_difficulty(env) if by_difficulty else out
-
-
-def joint_vel_l2(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg, by_difficulty: bool = False) -> torch.Tensor:
-  """mjlab's ``joint_vel_l2`` (sum of squared joint velocities), optionally times the episode's
-  curriculum difficulty."""
-  out = torch.sum(torch.square(env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]), dim=1)
-  return out * curriculum.episode_difficulty(env) if by_difficulty else out

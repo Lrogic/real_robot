@@ -715,3 +715,32 @@ def test_trossen_embodiment(tmp_path_factory):
   finally:
     env.close()
 
+
+def test_smooth_relative_v2_observations_and_penalties(tmp_path_factory):
+  from tabletop_sim.tasks.grasp.mdp import observations as gobs
+  env = _make_env(_scene_file(tmp_path_factory), task=task_file("smooth_relative_v2"))
+  om = env.observation_manager
+  actor, critic = om.active_terms["actor"], om.active_terms["critic"]
+  assert actor == ["qpos", "qvel", "ee_pose", "gripper_width", "tcp_to_obj_pose", "obj_to_goal_pos", "last_action"]
+  assert {"object_pose", "tcp_to_obj_pose", "last_action"} <= set(critic) and "tcp_to_obj_pos" not in critic
+  rm = env.reward_manager
+  assert "arm_speed" in rm.active_terms and rm.get_term_cfg("arm_speed").weight == 0.0
+  for name in ("joint_vel", "action_rate"):
+    assert rm.get_term_cfg(name).params["by_difficulty"] is True
+  env.reset()
+  a = torch.zeros(NUM_ENVS, env.action_manager.total_action_dim, device=DEVICE)
+  a[:, 0] = 3.0; a[:, 2] = -0.5; a[:, -1] = -1.0
+  env.step(a)
+  obs = om.compute_group("actor")
+  # last_action: the applied arm action, clipped; the actor's last term.
+  torch.testing.assert_close(obs[:, -6:], a[:, :6].clamp(-1, 1))
+  # The pose's position part is the old position-only term.
+  p = om._group_obs_term_cfgs["actor"][actor.index("tcp_to_obj_pose")].params
+  pose = gobs.tcp_to_obj_pose(env, p["tcp_cfg"], env.reward_manager.get_term_cfg("stable_hold").params["object_cfg"])
+  pos = gobs.tcp_to_obj_pos(env, p["tcp_cfg"], env.reward_manager.get_term_cfg("stable_hold").params["object_cfg"])
+  torch.testing.assert_close(pose[:, :3], pos)
+  # The curriculum starts at difficulty 0, so the smoothness penalties are 0 though the arm moves.
+  for name in ("joint_vel", "action_rate"):
+    cfg = rm.get_term_cfg(name)
+    assert torch.all(cfg.func(env, **cfg.params) == 0.0)
+  env.close()

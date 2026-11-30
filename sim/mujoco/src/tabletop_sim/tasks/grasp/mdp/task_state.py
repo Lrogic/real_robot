@@ -158,6 +158,14 @@ def is_lifted(
 # Velocities.
 
 
+def stillness_from_speeds(
+  lin: torch.Tensor, ang: torch.Tensor, speed_scale: float = 5.0, spin_scale: float = 2.0
+) -> torch.Tensor:
+  """In (0, 1]: (1 - tanh(speed_scale * speed)) * (1 - tanh(spin_scale * spin)); 1 at rest.
+  The defaults are ``stable_hold``'s scales."""
+  return (1.0 - torch.tanh(speed_scale * lin)) * (1.0 - torch.tanh(spin_scale * ang))
+
+
 def object_speeds(
   env: ManagerBasedRlEnv, object_cfg: SceneEntityCfg
 ) -> tuple[torch.Tensor, torch.Tensor]:

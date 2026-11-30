@@ -13,6 +13,7 @@ from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.scene import ConfigError, load_scene_config, load_task_config, object_spec
 from tabletop_sim.tasks.grasp import mdp
 from tabletop_sim.tasks.grasp.env_cfg import (
+  CONFIGS_DIR,
   make_grasp_env_cfg,
   make_grasp_env_cfg_from_configs,
 )
@@ -503,3 +504,35 @@ def test_checked_in_task_lists_every_option():
   written = json.loads(MASTER_TASK.read_text())
   assert keys(written) == keys(asdict(load_task_config(MASTER_TASK)))
   assert sorted(p.name for p in MASTER_TASK.parent.glob("*.json")) == [MASTER_TASK.name]
+
+
+@pytest.mark.parametrize(
+  ("override", "match"),
+  [
+    ({"w_joint_vel": -0.5}, "needs smooth_relative_v2"),
+    ({"w_action_rate": -0.5}, "needs smooth_relative_v2"),
+    ({"smooth_relative_v2": True, "w_action_rate": 0.5}, "nonpositive"),
+  ],
+)
+def test_smooth_relative_v2_weights_need_the_switch(tmp_path, task_dict, override, match):
+  task_dict.update(override)
+  with pytest.raises(ConfigError, match=match):
+    load_task_config(_write(tmp_path, task_dict))
+
+
+def test_smooth_relative_v2_penalties_need_the_curriculum(tmp_path, task_dict):
+  task_dict.update(smooth_relative_v2=True, w_joint_vel=-0.5)
+  task_dict["curriculum"]["enabled"] = False
+  with pytest.raises(ConfigError, match="curriculum"):
+    load_task_config(_write(tmp_path, task_dict))
+
+
+def test_tape_v2_task_is_the_tape_task_with_the_v2_batch():
+  tasks = CONFIGS_DIR / "grasp" / "tasks" / "tape"
+  off = json.loads((tasks / "grasp_tape_10hz.json").read_text())
+  on = json.loads((tasks / "grasp_tape_10hz_v2.json").read_text())
+  changed = {"smooth_relative_v2": True, "w_arm_speed": 0.0, "w_joint_vel": -0.5, "w_action_rate": -0.5}
+  assert {k: on[k] for k in changed} == changed
+  assert {**off, **changed} == on
+  assert not load_task_config(tasks / "grasp_tape_10hz.json").smooth_relative_v2
+  assert load_task_config(tasks / "grasp_tape_10hz_v2.json").smooth_relative_v2

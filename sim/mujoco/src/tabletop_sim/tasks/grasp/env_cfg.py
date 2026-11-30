@@ -44,6 +44,7 @@ COMMAND_NAME = "grasp"
 PERCEPTION_NAME = "object_perception"
 ACTION_HOLD_NAME = "action_hold"
 GRIPPER_ACTION_NAME = "gripper"
+ARM_ACTION_NAME = "arm"
 POSE_HISTORY_SENSOR = "object_pose_history"
 TABLE_CONTACT_SENSOR = "robot_table_contact"
 FINGER_SENSORS = ("left_finger_object_contact", "right_finger_object_contact")
@@ -132,7 +133,7 @@ def _actions(emb: EmbodimentCfg, action_space: str, task: TaskConfig) -> dict[st
       joint_names=emb.arm_joint_names,
       scale=task.action.joint_delta_scale,
     )
-  return {"arm": arm, GRIPPER_ACTION_NAME: gripper}
+  return {ARM_ACTION_NAME: arm, GRIPPER_ACTION_NAME: gripper}
 
 
 class _Entities:
@@ -178,31 +179,67 @@ class _Entities:
     }
 
 
+def robot_observation_terms(ent: _Entities) -> dict[str, ObservationTermCfg]:
+  """qpos, qvel, ee_pose and gripper_width: the robot's own observation terms (grasp and release,
+  actor and critic)."""
+  obs = mdp.observations
+  joints = lambda: {"arm_cfg": ent.arm(), "gripper_cfg": ent.gripper()}  # noqa: E731
+  return {
+    "qpos": ObservationTermCfg(func=obs.joint_pos, params=joints()),
+    "qvel": ObservationTermCfg(func=obs.joint_vel, params=joints()),
+    "ee_pose": ObservationTermCfg(func=obs.ee_pose, params={"tcp_cfg": ent.tcp()}),
+    "gripper_width": ObservationTermCfg(
+      func=obs.gripper_width,
+      params={
+        "gripper_cfg": ent.gripper(),
+        "open_pos": ent.emb.gripper_open,
+        "closed_pos": ent.emb.gripper_closed,
+      },
+    ),
+  }
+
+
+def smoothness_rewards(
+  w_action_rate: float, w_joint_vel: float, n: float, ent: _Entities, by_difficulty: bool
+) -> dict[str, RewardTermCfg]:
+  """action_rate (clipped arm action change) and joint_vel (squared arm joint speeds), each
+  only when its weight is nonzero; ``by_difficulty`` scales both by the curriculum difficulty."""
+  r = mdp.rewards
+  out: dict[str, RewardTermCfg] = {}
+  if w_action_rate != 0:
+    out["action_rate"] = RewardTermCfg(
+      func=r.action_rate_clipped,
+      weight=w_action_rate / n,
+      params={"action_name": ARM_ACTION_NAME, "by_difficulty": by_difficulty},
+    )
+  if w_joint_vel != 0:
+    out["joint_vel"] = RewardTermCfg(
+      func=r.joint_vel_l2,
+      weight=w_joint_vel / n,
+      params={"asset_cfg": ent.arm(), "by_difficulty": by_difficulty},
+    )
+  return out
+
+
 def _observations(task: TaskConfig, ent: _Entities) -> dict[str, ObservationGroupCfg]:
   obs = mdp.observations
 
   def terms(critic: bool) -> dict[str, ObservationTermCfg]:
-    joints = lambda: {"arm_cfg": ent.arm(), "gripper_cfg": ent.gripper()}  # noqa: E731
-    t = {
-      "qpos": ObservationTermCfg(func=obs.joint_pos, params=joints()),
-      "qvel": ObservationTermCfg(func=obs.joint_vel, params=joints()),
-      "ee_pose": ObservationTermCfg(func=obs.ee_pose, params={"tcp_cfg": ent.tcp()}),
-      "gripper_width": ObservationTermCfg(
-        func=obs.gripper_width,
-        params={
-          "gripper_cfg": ent.gripper(),
-          "open_pos": ent.emb.gripper_open,
-          "closed_pos": ent.emb.gripper_closed,
-        },
-      ),
-    }
+    t = robot_observation_terms(ent)
+    v2 = task.smooth_relative_v2
     if critic:
       t |= {
         "object_pose": ObservationTermCfg(
           func=obs.object_pose, params={"object_cfg": ent.object()}
         ),
-        "tcp_to_obj_pos": ObservationTermCfg(
-          func=obs.tcp_to_obj_pos, params={"tcp_cfg": ent.tcp(), "object_cfg": ent.object()}
+        **(
+          {"tcp_to_obj_pose": ObservationTermCfg(
+            func=obs.tcp_to_obj_pose, params={"tcp_cfg": ent.tcp(), "object_cfg": ent.object()}
+          )}
+          if v2
+          else {"tcp_to_obj_pos": ObservationTermCfg(
+            func=obs.tcp_to_obj_pos, params={"tcp_cfg": ent.tcp(), "object_cfg": ent.object()}
+          )}
         ),
         "obj_to_goal_pos": ObservationTermCfg(
           func=obs.obj_to_goal_pos,
@@ -211,10 +248,18 @@ def _observations(task: TaskConfig, ent: _Entities) -> dict[str, ObservationGrou
       }
     else:
       perceived = {"perception_name": PERCEPTION_NAME}
+      if not v2:
+        # v2: no object_pose for the actor; ee_pose and tcp_to_obj_pose carry it.
+        t["object_pose"] = ObservationTermCfg(func=obs.perceived_object_pose, params=perceived)
       t |= {
-        "object_pose": ObservationTermCfg(func=obs.perceived_object_pose, params=perceived),
-        "tcp_to_obj_pos": ObservationTermCfg(
-          func=obs.perceived_tcp_to_obj_pos, params={"tcp_cfg": ent.tcp(), **perceived}
+        **(
+          {"tcp_to_obj_pose": ObservationTermCfg(
+            func=obs.perceived_tcp_to_obj_pose, params={"tcp_cfg": ent.tcp(), **perceived}
+          )}
+          if v2
+          else {"tcp_to_obj_pos": ObservationTermCfg(
+            func=obs.perceived_tcp_to_obj_pos, params={"tcp_cfg": ent.tcp(), **perceived}
+          )}
         ),
         "obj_to_goal_pos": ObservationTermCfg(
           func=obs.perceived_obj_to_goal_pos, params=perceived
@@ -222,6 +267,9 @@ def _observations(task: TaskConfig, ent: _Entities) -> dict[str, ObservationGrou
       }
     if critic and task.include_is_grasped_obs:
       t["is_grasped"] = ObservationTermCfg(func=obs.is_grasped, params=ent.grasp_params(task))
+    if v2:
+      # The previous arm action, clipped: w_action_rate depends on it.
+      t["last_action"] = ObservationTermCfg(func=obs.last_action_clipped, params={"action_name": ARM_ACTION_NAME})
     return t
 
   # Object pose noise lives in the PERCEPTION_NAME command; observation-manager
@@ -278,6 +326,7 @@ def _rewards(task: TaskConfig, ent: _Entities) -> dict[str, RewardTermCfg]:
       weight=task.w_gripper_switch / n,
       params={"action_name": GRIPPER_ACTION_NAME},
     )
+  rewards |= smoothness_rewards(task.w_action_rate, task.w_joint_vel, n, ent, by_difficulty=True)
   if task.w_table_contact != 0:
     rewards["table_contact"] = RewardTermCfg(
       func=r.table_contact,

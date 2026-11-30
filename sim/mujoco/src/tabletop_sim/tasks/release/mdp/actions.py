@@ -18,7 +18,7 @@ import torch
 from tabletop_sim.tasks.grasp.mdp.actions import GripperAction, GripperActionCfg
 from tabletop_sim.tasks.grasp.mdp import curriculum
 from tabletop_sim.tasks.release.mdp import placement
-from tabletop_sim.tasks.release.mdp.task_state import stillness_from_speeds
+from tabletop_sim.tasks.grasp.mdp.task_state import stillness_from_speeds
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv

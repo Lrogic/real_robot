@@ -36,7 +36,7 @@ GOAL_PERCEPTION_NAME = "goal_perception"
 PERCEPTION_NAME = grasp_cfg.PERCEPTION_NAME
 ACTION_HOLD_NAME = grasp_cfg.ACTION_HOLD_NAME
 GRIPPER_ACTION_NAME = grasp_cfg.GRIPPER_ACTION_NAME
-ARM_ACTION_NAME = "arm"  # grasp_cfg._actions' arm term
+ARM_ACTION_NAME = grasp_cfg.ARM_ACTION_NAME
 POSE_HISTORY_SENSOR = grasp_cfg.POSE_HISTORY_SENSOR
 FINGER_SENSORS = grasp_cfg.FINGER_SENSORS
 SUPPORT_PAIRS = "support_object"
@@ -99,20 +99,7 @@ def _observations(task: ReleaseTaskConfig, ent: grasp_cfg._Entities) -> dict[str
   symmetry = task.relative_placement.goal_symmetry
 
   def terms(critic: bool) -> dict[str, ObservationTermCfg]:
-    joints = lambda: {"arm_cfg": ent.arm(), "gripper_cfg": ent.gripper()}  # noqa: E731
-    t = {
-      "qpos": ObservationTermCfg(func=g_obs.joint_pos, params=joints()),
-      "qvel": ObservationTermCfg(func=g_obs.joint_vel, params=joints()),
-      "ee_pose": ObservationTermCfg(func=g_obs.ee_pose, params={"tcp_cfg": ent.tcp()}),
-      "gripper_width": ObservationTermCfg(
-        func=g_obs.gripper_width,
-        params={
-          "gripper_cfg": ent.gripper(),
-          "open_pos": ent.emb.gripper_open,
-          "closed_pos": ent.emb.gripper_closed,
-        },
-      ),
-    }
+    t = grasp_cfg.robot_observation_terms(ent)
     if critic:
       t |= {
         "object_pose": ObservationTermCfg(func=g_obs.object_pose, params={"object_cfg": ent.object()}),
@@ -242,18 +229,9 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
       weight=task.w_release_moving / n,
       params={"action_name": GRIPPER_ACTION_NAME, "object_cfg": ent.object()},
     )
-  if task.w_action_rate != 0:
-    rewards["action_rate"] = RewardTermCfg(
-      func=r.action_rate_clipped,
-      weight=task.w_action_rate / n,
-      params={"action_name": ARM_ACTION_NAME, "by_difficulty": task.smoothness_curriculum},
-    )
-  if task.w_joint_vel != 0:
-    rewards["joint_vel"] = RewardTermCfg(
-      func=r.joint_vel_l2,
-      weight=task.w_joint_vel / n,
-      params={"asset_cfg": ent.arm(), "by_difficulty": task.smoothness_curriculum},
-    )
+  rewards |= grasp_cfg.smoothness_rewards(
+    task.w_action_rate, task.w_joint_vel, n, ent, by_difficulty=task.smoothness_curriculum
+  )
   if task.w_gripper_switch != 0:
     rewards["gripper_switch"] = RewardTermCfg(
       func=g.gripper_switch,
@@ -490,6 +468,7 @@ def make_release_env_cfg_from_configs(
     stillness["stillness_by_difficulty"] = True
   actions[GRIPPER_ACTION_NAME] = mdp.HeldGripperActionCfg.from_grasp(actions[GRIPPER_ACTION_NAME], **stillness)  # type: ignore[arg-type]
 
+  nconmax, njmax = grasp_cfg.contact_budgets(scene)
   return ManagerBasedRlEnvCfg(
     scene=SceneCfg(
       num_envs=num_envs,
@@ -506,8 +485,8 @@ def make_release_env_cfg_from_configs(
     metrics=metrics,
     viewer=grasp_cfg._viewer(scene.camera),
     sim=SimulationCfg(
-      nconmax=grasp_cfg.NCONMAX_PER_OBJECT * len(scene.objects) + 32,
-      njmax=grasp_cfg.NJMAX_PER_OBJECT * len(scene.objects) + 128,
+      nconmax=nconmax,
+      njmax=njmax,
       mujoco=MujocoCfg(timestep=timing.sim_dt, integrator=emb.integrator, impratio=emb.impratio, cone=emb.cone),
     ),
     decimation=timing.decimation,
