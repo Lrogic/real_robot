@@ -6,6 +6,10 @@ Without this, an episode's first command would count as fresh. With a timed
 gripper (``goal_time_s`` > 0) that restarts the closing move from the measured
 carriage position, so the squeeze on the held object would drop to nearly zero
 for the first steps.
+
+With ``latch_open`` the first open command is final for the episode: every later
+command is read as open, so there is one release decision per episode and the
+opening scores (stillness, closeness) are those of that decision.
 """
 
 from __future__ import annotations
@@ -39,10 +43,14 @@ class HeldGripperActionCfg(GripperActionCfg):
   closeness_rot_scale: float = 2.0
   stillness_by_difficulty: bool = False
   """Score = closeness x (1 - d x (1 - stillness)), d the episode's curriculum difficulty."""
+  latch_open: bool = False
+  """Binary mode: once a command opens the gripper, it stays open for the rest of the episode."""
 
   def build(self, env: ManagerBasedRlEnv) -> HeldGripperAction:
     if self.mode not in ("binary", "absolute", "delta"):
       raise ValueError(f"Unknown gripper mode {self.mode!r}")
+    if self.latch_open and self.mode != "binary":
+      raise ValueError("latch_open needs the binary gripper mode")
     return HeldGripperAction(self, env)
 
   @classmethod
@@ -74,9 +82,16 @@ class HeldGripperAction(GripperAction):
     self.release_quality = torch.ones(self.num_envs, device=self.device)
     self._stillness_object = env.scene[cfg.stillness_object] if cfg.stillness_object else None
     self._env = env
+    self.latched = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+    """latch_open: the gripper was commanded open this episode, so it stays open."""
 
   def process_actions(self, actions: torch.Tensor) -> None:
+    if self.cfg.latch_open:
+      actions = torch.where(self.latched[:, None], torch.ones_like(actions), actions)
     super().process_actions(actions)
+    if self.cfg.latch_open:
+      middle = 0.5 * (self.cfg.open_pos + self.cfg.closed_pos)
+      self.latched |= (self._target[:, 0] - middle) * (self.cfg.open_pos - self.cfg.closed_pos) > 0
     if self._stillness_object is None:
       return
     middle = 0.5 * (self.cfg.open_pos + self.cfg.closed_pos)
@@ -107,6 +122,8 @@ class HeldGripperAction(GripperAction):
     self._move_start[ids] = self.cfg.closed_pos
     self._move_substeps[ids] = torch.iinfo(torch.long).max // 2
     self._fresh[ids] = False
+    if hasattr(self, "latched"):
+      self.latched[ids] = False
     if hasattr(self, "release_stillness"):
       self.release_stillness[ids] = 1.0
       self.release_closeness[ids] = 1.0

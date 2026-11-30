@@ -356,6 +356,33 @@ def test_retreat_distance_mode_measures_from_the_object_centre(tmp_path, dataset
   env.close()
 
 
+def test_latch_open_keeps_the_gripper_open_and_scores_one_opening(tmp_path, dataset):
+  """release_latch_open: after the first open command every command reads as open."""
+  env = _env(tmp_path, dataset, num_envs=8, release_latch_open=True, release_scale_by_stillness=True)
+  grip = env.action_manager.get_term("gripper")
+  dim = env.action_manager.total_action_dim
+  close = torch.zeros(env.num_envs, dim, device=DEVICE); close[:, -1] = -1.0
+  opened = close.clone(); opened[:, -1] = 1.0
+  env.reset()
+  env.step(close)
+  assert not bool(grip.latched.any())
+  half = torch.arange(env.num_envs, device=DEVICE) < env.num_envs // 2
+  env.step(torch.where(half[:, None], opened, close))  # open in the first half only
+  assert torch.equal(grip.latched, half)
+  switches = 0
+  for _ in range(4):
+    env.step(close)  # the latched half stays open, the rest stays closed
+    switches += int(grip.switched.sum())
+  is_open = (grip._target[:, 0] - 0.5 * (grip.cfg.open_pos + grip.cfg.closed_pos)) * (
+    grip.cfg.open_pos - grip.cfg.closed_pos
+  ) > 0
+  assert torch.equal(is_open, half)
+  assert switches == 0
+  env.reset()
+  assert not bool(grip.latched.any())
+  env.close()
+
+
 def test_smoothness_curriculum_scales_the_penalties_by_difficulty(tmp_path, dataset):
   values = {}
   for d in (0.0, 1.0):

@@ -429,6 +429,11 @@ class ReleaseTaskConfig:
   release_stillness_spin_scale: float = 0.5
   """1/(rad/s). Spin barely affects whether a released bridge stays on the supports, so it
   is scored leniently (midpoint about 1.1 rad/s)."""
+  release_latch_open: bool = False
+  """The first open command is final for the episode: every later gripper command is read as
+  open. One release decision per episode, so the opening scores (``release_scale_by_stillness``,
+  ``release_scale_by_closeness``) are those of that decision, and the policy cannot toggle the
+  gripper. The real arm's release option has to latch the same way."""
   release_scale_by_closeness: bool = False
   """With ``release_scale_by_stillness``, also score each opening by how close the object is
   to the goal then (``release_closeness_pos_scale`` / ``_rot_scale``). The opening's score is
@@ -602,6 +607,7 @@ class ReleaseTaskConfig:
         "include_is_grasped_obs",
         "release_scale_by_stillness",
         "release_scale_by_closeness",
+        "release_latch_open",
         "release_stillness_curriculum",
         "smoothness_curriculum",
       ):

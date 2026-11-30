@@ -55,6 +55,7 @@
   "release_scale_by_stillness": false,
   "release_stillness_speed_scale": 11.0,
   "release_stillness_spin_scale": 0.5,
+  "release_latch_open": false,
   "release_scale_by_closeness": false,
   "release_stillness_curriculum": false,
   "release_closeness_pos_scale": 30.0,

@@ -472,7 +472,9 @@ def make_release_env_cfg_from_configs(
     }
   if task.release_scale_by_stillness and task.release_stillness_curriculum:
     stillness["stillness_by_difficulty"] = True
-  actions[GRIPPER_ACTION_NAME] = mdp.HeldGripperActionCfg.from_grasp(actions[GRIPPER_ACTION_NAME], **stillness)  # type: ignore[arg-type]
+  actions[GRIPPER_ACTION_NAME] = mdp.HeldGripperActionCfg.from_grasp(  # type: ignore[arg-type]
+    actions[GRIPPER_ACTION_NAME], latch_open=task.release_latch_open, **stillness
+  )
 
   nconmax, njmax = grasp_cfg.contact_budgets(scene)
   return ManagerBasedRlEnvCfg(
