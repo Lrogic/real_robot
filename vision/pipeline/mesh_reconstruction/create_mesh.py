@@ -12,7 +12,9 @@
    moved once to correct it.
 3. Each view's mask starts from the object's projected box: accept it (s) or fix it.
 4. worker.py runs MV-SAM3D in the sam3d env and writes a textured mesh and a preview.
-5. The preview is shown; name the mesh and choose whether to also save it to --meshes-dir.
+5. The preview is shown. Optionally type the object's true x, y, z extents in mm (the preview's
+   axes) to rescale the mesh along each axis; Enter keeps it as reconstructed. Then name the mesh
+   and choose whether to also save it to --meshes-dir.
 
 Files go under <run>/mesh_reconstruction/<k>/: views/view_<i>/ (run_folder.py layout), out/
 (worker mesh.glb, preview.png), worker.log, and <name>/ with <name>.obj, <name>.obj.mtl and
@@ -100,6 +102,24 @@ def export_obj(mesh: trimesh.Trimesh, folder: Path, name: str) -> None:
     (folder / f"{name}.png").write_bytes(texture)
 
 
+def ask_extents(extents_m: np.ndarray) -> Optional[np.ndarray]:
+    """Per-axis scale factors from the true x, y, z extents typed in mm, or None (Enter) to keep the mesh."""
+    shown = " ".join(f"{1000 * e:.1f}" for e in extents_m)
+    while True:
+        text = input(f"Mesh extents x y z are {shown} mm. Type the true x y z in mm to rescale, "
+                     "or Enter to keep: ").strip()
+        if not text:
+            return None
+        try:
+            target = np.array([float(v) for v in re.split(r"[\s,]+", text)])
+        except ValueError:
+            target = np.array([])
+        if target.shape != (3,) or (target <= 0).any():
+            print("Type three positive numbers (mm), e.g. 25 75 15, or press Enter.")
+            continue
+        return target / 1000 / extents_m
+
+
 def ask_name(meshes_dir: Path):
     """(name, whether to also save it to meshes_dir), from the terminal."""
     while True:
@@ -170,10 +190,15 @@ def create_mesh(mask: np.ndarray, *, args, camera, capture, tracker) -> Optional
         return None
     cv2.imshow(PREVIEW_WINDOW, cv2.imread(str(work / "out" / "preview.png")))
     cv2.waitKey(500)
+    mesh = trimesh.load(work / "out" / "mesh.glb", force="mesh")
+    scale = ask_extents(mesh.extents)
+    if scale is not None:  # the worker centred the mesh in its oriented box, so x, y, z are its extents' axes
+        mesh.apply_transform(np.diag([*scale, 1.0]))
+        print(f"Rescaled by {np.round(scale, 3)} to {np.round(1000 * mesh.extents, 1)} mm.")
     name, to_assets = ask_name(args.meshes_dir)
     cv2.destroyWindow(PREVIEW_WINDOW)
     mesh_dir = work / name
-    export_obj(trimesh.load(work / "out" / "mesh.glb", force="mesh"), mesh_dir, name)
+    export_obj(mesh, mesh_dir, name)
     if to_assets:
         shutil.copytree(mesh_dir, args.meshes_dir / name)
         print(f"Saved {args.meshes_dir / name}")
