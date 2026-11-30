@@ -48,12 +48,20 @@ class ReleaseConfig(SkillConfig):
         symmetry = task["relative_placement"].get("goal_symmetry", "box")
         if symmetry != "box":
             raise ValueError(f"{common['task_path']}: goal_symmetry {symmetry!r}; only 'box' is deployed")
-        start = task.get("start", {})
+        # The start region: the task's (training) values unless config.yaml's start section sets them.
+        start = {**task.get("start", {}), **{k: v for k, v in (raw.get("start") or {}).items() if v is not None}}
+        unknown = set(raw.get("start") or {}) - {"ball_radius", "min_height_above_goal"}
+        if unknown:
+            raise ValueError(f"{path or arm.options['release']}: unknown start keys {sorted(unknown)}")
+        ball_radius = float(start.get("ball_radius", 0.04))
+        min_height = float(start.get("min_height_above_goal", 0.01))
+        if not 0.0 < ball_radius or min_height >= ball_radius:
+            raise ValueError(f"start: need ball_radius > 0 and min_height_above_goal < ball_radius, got "
+                             f"{ball_radius}, {min_height}")
         success = raw.get("success") or {}
         return cls(**common, pos_tol=float(task["release_pos_tol"]),
                    rot_tol_deg=float(task["release_rot_tol_deg"]),
                    success_ticks=int(success.get("success_ticks", 5)),
                    max_closure=float(task.get("release_max_closure", 0.5)),
                    clear_distance_m=float(success.get("clear_distance_m", 0.02)),
-                   start_ball_radius=float(start.get("ball_radius", 0.04)),
-                   start_min_height=float(start.get("min_height_above_goal", 0.01)))
+                   start_ball_radius=ball_radius, start_min_height=min_height)

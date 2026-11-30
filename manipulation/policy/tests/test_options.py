@@ -255,6 +255,36 @@ def test_each_policy_option_uses_its_own_action_scales(arm):
         assert math.isclose(rotation_angle(T_goal[:3, :3], T_tcp[:3, :3]), cfg.ee_rot_scale, abs_tol=1e-9)
 
 
+def test_release_start_region_can_be_overridden(arm, tmp_path):
+    import yaml
+
+    path = Path(arm.options["release"])
+    raw = yaml.safe_load(path.read_text())
+    if raw["policy"]["checkpoint"] is not None:
+        raw["policy"]["checkpoint"] = str((path.parent / raw["policy"]["checkpoint"]).resolve())
+    if not (raw.get("sim") or {}).get("scene") and not Path(raw["policy"]["checkpoint"]).is_file():
+        pytest.skip("the release checkpoint (its saved scene and task) is missing")
+    for key in ("scene", "task"):
+        if raw["sim"].get(key):
+            raw["sim"][key] = str((path.parent / raw["sim"][key]).resolve())
+    trained = ReleaseConfig.load(arm, path)
+    raw["start"] = {"ball_radius": 0.06, "min_height_above_goal": None}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(raw))
+    cfg = ReleaseConfig.load(arm, tmp_path / "config.yaml")
+    assert cfg.start_ball_radius == 0.06 and cfg.start_min_height == trained.start_min_height
+    goal = obs.make_T(np.eye(3), [0.3, 0.0, 0.08])
+    block = obs.make_T(np.eye(3), [0.3, 0.05, 0.085 + trained.start_min_height])
+    assert trained.start_problem(block, goal) is not None and cfg.start_problem(block, goal) is None
+    raw["start"] = {"ball_radius": 0.02, "min_height_above_goal": 0.03}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="min_height_above_goal < ball_radius"):
+        ReleaseConfig.load(arm, tmp_path / "config.yaml")
+    raw["start"] = {"radius": 0.02}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="unknown start keys"):
+        ReleaseConfig.load(arm, tmp_path / "config.yaml")
+
+
 def test_hold_sends_the_last_target_fixed():
     pose = ObjectPose(np.zeros(3), np.eye(3))
     hold = HoldOption()

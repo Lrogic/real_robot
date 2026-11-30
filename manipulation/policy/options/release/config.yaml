@@ -19,6 +19,14 @@ policy:
   # 10 Hz, actor layout RELEASE_TERMS (last_action, no object_pose):
   checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
 
+start:
+  # The region release starts in, which transport also has to reach: the block within ball_radius
+  # (m) of the closest symmetric goal and at least min_height_above_goal (m) above it. null (or
+  # left out) uses the task's start section, the region the training episodes started in (the
+  # defaults are 0.04 and 0.01). A larger region lets release start from states it was not trained on.
+  ball_radius: null
+  min_height_above_goal: null
+
 success:
   # Checked on every tick whose pose is not untrusted. It passes when the block is within the task's
   # release_pos_tol and release_rot_tol_deg of the (symmetric) goal, the measured gripper is open
