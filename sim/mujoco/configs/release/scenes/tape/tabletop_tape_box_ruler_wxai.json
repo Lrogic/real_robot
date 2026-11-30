@@ -41,7 +41,7 @@
       "dynamic": true,
       "asset_path": "../../../../../../../assets/meshes/box_ruler/mesh.obj",
       "collision_asset_path": "../../../../../../../assets/meshes/box_ruler/collision",
-      "mass": 1.0,
+      "mass": 2.0,
       "friction": [1.0, 0.005, 0.0001],
       "color": [0.72, 0.55, 0.36, 1.0],
       "initial_poses": [[-0.18, -0.336, 0.1475, 1.0, 0.0, 0.0, 0.0]],

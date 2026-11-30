@@ -328,11 +328,30 @@ def test_retreat_ignores_the_release_score(tmp_path, dataset):
   env.reset()
   for _ in range(5):
     env.step(a)
-  params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height")}
+  params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height", "retreat_mode", "retreat_distance")}
   tcp_pos, _ = task_state.tcp_pose_w(env, cfg.params["tcp_cfg"])
   obj_z = env.scene["jenga"].data.root_link_pos_w[:, 2]
   lift = ((tcp_pos[:, 2] - obj_z) / cfg.params["retreat_height"]).clamp(0.0, 1.0)
   expected = rewards.let_go_at_goal(env, **params).float() * lift
+  assert torch.allclose(rewards.retreat(env, **cfg.params), expected)
+  env.close()
+
+
+def test_retreat_distance_mode_measures_from_the_object_centre(tmp_path, dataset):
+  """retreat_mode distance: |tcp - object centre| / retreat_distance, capped at 1, same gate."""
+  env = _env(tmp_path, dataset, num_envs=8, retreat_mode="distance", retreat_distance=0.08)
+  cfg = env.reward_manager.get_term_cfg("retreat")
+  assert cfg.params["retreat_mode"] == "distance" and cfg.params["retreat_distance"] == 0.08
+  dim = env.action_manager.total_action_dim
+  a = torch.zeros(env.num_envs, dim, device=DEVICE); a[:, -1] = 1.0
+  env.reset()
+  for _ in range(5):
+    env.step(a)
+  params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height", "retreat_mode", "retreat_distance")}
+  tcp_pos, _ = task_state.tcp_pose_w(env, cfg.params["tcp_cfg"])
+  obj = env.scene["jenga"].data.root_link_pos_w
+  away = (torch.linalg.norm(tcp_pos - obj, dim=-1) / 0.08).clamp(0.0, 1.0)
+  expected = rewards.let_go_at_goal(env, **params).float() * away
   assert torch.allclose(rewards.retreat(env, **cfg.params), expected)
   env.close()
 

@@ -63,6 +63,7 @@ from tabletop_sim.scene.config import (
 
 GOAL_SYMMETRIES = ("box", "none", "spin_z")
 START_ARRIVALS = ("ball_cap", "offset")
+RETREAT_MODES = ("height", "distance")
 OFFSET_FIELDS = ("offset_m", "offset_position_noise_std_m", "offset_rotation_noise_std_deg")
 
 
@@ -388,8 +389,15 @@ class ReleaseTaskConfig:
   release_max_closure: float = 0.5
   """Gripper closure (0 open, 1 closed) at or below which the gripper counts as open."""
   w_retreat: float = 1.0
-  """Weight of ``retreat = released * clamp(tcp_z - object_z, 0, retreat_height) / retreat_height``."""
+  """Weight of ``retreat``: once the object is placed, the fingers are off it and the gripper is
+  open, a fraction in [0, 1] of how far the TCP has backed away (``retreat_mode``)."""
+  retreat_mode: Literal["height", "distance"] = "height"
+  """``height``: clamp((tcp_z - object_z) / retreat_height, 0, 1), the TCP risen above the
+  object's centre (a block let go from above). ``distance``: clamp(|tcp - object centre| /
+  retreat_distance, 0, 1), the TCP that far from the object's centre in any direction (a roll
+  hung on a ruler, let go from its side)."""
   retreat_height: float = 0.05
+  retreat_distance: float = 0.10
   w_robot_collision: float = -1.0
   """Weight (nonpositive) of the fraction of the control step's substeps in which
   a moving robot part touches the support surface or a relative object (the
@@ -523,6 +531,7 @@ class ReleaseTaskConfig:
       "release_pos_tol",
       "release_rot_tol_deg",
       "retreat_height",
+      "retreat_distance",
       "drop_below_goal_m",
       "topple_tilt_deg",
       "topple_displacement_m",
@@ -531,6 +540,8 @@ class ReleaseTaskConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value > 0):
         raise ConfigError(f"task.{name} must be finite and positive, got {value}")
+    if self.retreat_mode not in RETREAT_MODES:
+      raise ConfigError(f"task.retreat_mode must be one of {RETREAT_MODES}, got {self.retreat_mode!r}")
     if not 0.0 <= self.release_max_closure <= 1.0:
       raise ConfigError("task.release_max_closure must be in [0, 1]")
     _ = self.timing.decimation
@@ -595,6 +606,8 @@ class ReleaseTaskConfig:
         "smoothness_curriculum",
       ):
         kwargs[f.name] = bool(value)
+      elif f.name == "retreat_mode":
+        kwargs[f.name] = value
       else:
         kwargs[f.name] = _number(f"task.{f.name}", value)
     return cls(**kwargs)

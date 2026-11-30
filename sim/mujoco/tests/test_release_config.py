@@ -80,6 +80,8 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d["start"].update(min_height_above_goal=0.05), "min_height_above_goal"),
     (lambda d: d["start"].update(settle_steps_range=[5, 2]), "settle_steps_range"),
     (lambda d: d["start"].update(arrival="above"), "arrival"),
+    (lambda d: d.update(retreat_mode="up"), "retreat_mode"),
+    (lambda d: d.update(retreat_distance=0.0), "retreat_distance"),
     (lambda d: d["start"].update(offset_m=[0.0, 0.1]), "offset_m"),
     (lambda d: d["start"].update(offset_position_noise_std_m=[0.0, -0.01, 0.0]), "offset_position_noise_std_m"),
     (lambda d: d["start"].update(offset_rotation_noise_std_deg=[1.0, 1.0, float("nan")]), "offset_rotation_noise_std_deg"),

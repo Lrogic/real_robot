@@ -79,16 +79,25 @@ def retreat(
   env: ManagerBasedRlEnv,
   tcp_cfg: SceneEntityCfg,
   retreat_height: float,
+  retreat_mode: str = "height",
+  retreat_distance: float = 0.10,
   **gate_params,
 ) -> torch.Tensor:
-  """In [0, 1]: how far the TCP has risen above the object's centre (as a fraction of
-  ``retreat_height``, capped at 1), while the object is placed and let go
-  (``let_go_at_goal``). Independent of ``released``'s stillness and opening score:
-  place and released reward placing and letting go well, retreat backing away after."""
+  """In [0, 1]: how far the TCP has backed away while the object is placed and let go
+  (``let_go_at_goal``). ``retreat_mode`` "height": how far the TCP has risen above the
+  object's centre, as a fraction of ``retreat_height``; "distance": the TCP's distance from
+  the object's centre, as a fraction of ``retreat_distance``. Both capped at 1. Independent
+  of ``released``'s stillness and opening score: place and released reward placing and
+  letting go well, retreat backing away after."""
   tcp_pos, _ = grasp_state.tcp_pose_w(env, tcp_cfg)
   obj_pos, _ = grasp_state.object_pose_w(env, gate_params["object_cfg"])
-  lift = ((tcp_pos[:, 2] - obj_pos[:, 2]) / retreat_height).clamp(0.0, 1.0)
-  return let_go_at_goal(env, **gate_params).float() * lift
+  if retreat_mode == "distance":
+    away = (torch.linalg.norm(tcp_pos - obj_pos, dim=-1) / retreat_distance).clamp(0.0, 1.0)
+  elif retreat_mode == "height":
+    away = ((tcp_pos[:, 2] - obj_pos[:, 2]) / retreat_height).clamp(0.0, 1.0)
+  else:
+    raise ValueError(f"unknown retreat_mode {retreat_mode!r}")
+  return let_go_at_goal(env, **gate_params).float() * away
 
 
 def robot_collision(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:

@@ -191,7 +191,13 @@ def _rewards(task: ReleaseTaskConfig, ent: grasp_cfg._Entities, collision: tuple
     "retreat": RewardTermCfg(
       func=r.retreat,
       weight=task.w_retreat / n,
-      params={"tcp_cfg": ent.tcp(), "retreat_height": task.retreat_height, **_let_go_params(task, ent)},
+      params={
+        "tcp_cfg": ent.tcp(),
+        "retreat_height": task.retreat_height,
+        "retreat_mode": task.retreat_mode,
+        "retreat_distance": task.retreat_distance,
+        **_let_go_params(task, ent),
+      },
     ),
     "robot_collision": RewardTermCfg(
       func=r.robot_collision,
