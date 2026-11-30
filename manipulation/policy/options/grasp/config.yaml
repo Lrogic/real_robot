@@ -12,12 +12,12 @@ sim:
   # grasp_wxai.json is the one checked-in task and is that policy's task as written.
   # Flat block (lying on its broad face), base 8.1 mm above the table: needs both arms' joint
   # offsets set (docs/arm_joint_offsets.md).
-  scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_flat_wxai_friction_grip_base8mm.json
-  task: ../../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp_table_contact.json
+  scene: ../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_flat_wxai_friction_grip_base8mm.json
+  task: ../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp_table_contact.json
   # Upright-block policy (joint_friction-no_slip_interpolation):
-  # scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction_grip.json
-  # scene: ../../../../sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai_friction.json
-  # task: ../../../../sim/mujoco/configs/grasp/tasks/grasp_wxai_grip_interp.json
+  # scene: ../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction_grip.json
+  # scene: ../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction.json
+  # task: ../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp.json
 
 policy:
   # rsl_rl checkpoint (actor weights and observation normalizer). The run's params/env.yaml

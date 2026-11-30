@@ -1,9 +1,9 @@
 {
-  "scene_name": "wxai_tabletop_jenga",
+  "scene_name": "wxai_tabletop_jenga_base8mm",
   "robot": {
-    "embodiment": "trossen_wxai_base_real_friction",
+    "embodiment": "trossen_wxai_base_real_friction_grip",
     "action_space": "ee_delta_pose_binary_gripper",
-    "base_pose": [-0.615, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    "base_pose": [-0.615, 0.0, 0.0081, 1.0, 0.0, 0.0, 0.0]
   },
   "camera": {
     "render_eye": [0.45, 0.5, 0.5],
@@ -26,8 +26,8 @@
       "name": "jenga",
       "primitive": "mesh",
       "dynamic": true,
-      "asset_path": "../../../../../../assets/meshes/jenga/jenga.obj",
-      "texture_path": "../../../../../../assets/meshes/jenga/jenga.png",
+      "asset_path": "../../../../../../../assets/meshes/jenga/jenga.obj",
+      "texture_path": "../../../../../../../assets/meshes/jenga/jenga.png",
       "collision_size": [0.075, 0.015, 0.025],
       "density": 1000.0,
       "friction": [1.0, 0.005, 0.0001],

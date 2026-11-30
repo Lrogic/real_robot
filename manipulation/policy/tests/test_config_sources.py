@@ -19,8 +19,8 @@ from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 ARM = ArmConfig.load()
 GRASP_CONFIG = ARM.options["grasp"]
 REPO = Path(__file__).resolve().parents[3]
-SCENE = REPO / "sim/mujoco/configs/grasp/scenes/tabletop_jenga_wxai.json"
-TASK = REPO / "sim/mujoco/configs/grasp/tasks/grasp_wxai.json"
+SCENE = REPO / "sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai.json"
+TASK = REPO / "sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json"
 
 
 def _run(tmp_path: Path, scene: bool = True, task: bool = True, source: bool = True) -> Path:

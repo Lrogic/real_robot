@@ -160,7 +160,7 @@ def test_release_scenes_use_stiff_contacts(scene_path):
 def test_every_scene_uses_the_same_stiff_contacts():
   """One physics for every task: the grasp policy is unchanged by it (same hold
   score, success and lift with default and stiff contacts)."""
-  for path in sorted(CONFIGS_DIR.glob("*/scenes/*.json")):
+  for path in sorted(CONFIGS_DIR.glob("**/scenes/*.json")):
     for obj in load_scene_config(path).objects:
       assert obj.solref == (0.004, 1.0) and obj.solimp is None, f"{path.name}: {obj.name}"
 

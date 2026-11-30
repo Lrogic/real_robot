@@ -489,7 +489,7 @@ def test_bad_penalty_weights_rejected(tmp_path, task_dict, key, value):
 
 
 def test_checked_in_task_lists_every_option():
-  """configs/grasp/tasks/grasp_wxai.json is the one task file: every option is written out."""
+  """configs/grasp/tasks/jenga/grasp_wxai.json is the one task file: every option is written out."""
   from dataclasses import asdict
 
   from task_files import MASTER_TASK
