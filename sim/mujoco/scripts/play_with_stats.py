@@ -5,6 +5,18 @@
   python scripts/play_with_stats.py --skill release --num-envs 16 --checkpoint-file logs/rsl_rl/.../model_N.pt
 
 Remaining flags go to mjlab's PlayConfig (``--viewer viser``, ``--video`` ...).
+
+The envs all sit at the same spot in the simulation, so the native viewer and, with
+--video-envs, the recorded video draw them shifted onto a grid --visual-spacing apart (drawing
+only). --video-envs N records N envs in one video (mjlab's own video shows env 0 alone), with the
+camera aimed at the middle of the grid and backed off to fit it. The video is written to
+<run>/videos/play/rl-video-step-0.mp4, beside the checkpoint. --video-zoom-out F starts close on
+the env in the middle of the grid and pulls back to the whole grid over F frames. With --video the
+script exits once the video is written (--keep-playing to go on):
+
+  python scripts/play_with_stats.py --skill release --scene ... --task ... \
+      --checkpoint-file logs/rsl_rl/<exp>/<run>/model_N.pt --num-envs 100 --video-envs 100 \
+      --video True --video-length 300 --video-width 1280 --video-height 720 --video-zoom-out 240
 """
 
 from __future__ import annotations
@@ -21,7 +33,10 @@ import numpy as np
 import mjlab
 import mjlab.viewer as viewer_mod
 import tyro
+from mjlab.envs import manager_based_rl_env as rl_env_mod
 from mjlab.scripts import play as play_mod
+from mjlab.viewer.native.visualizer import MujocoNativeDebugVisualizer
+from mjlab.viewer.offscreen_renderer import OffscreenRenderer
 from mjlab.scripts.play import PlayConfig, run_play
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.scene import ACTION_SPACES, load_scene_config
@@ -149,6 +164,100 @@ class _SpreadNativeViewer(_OrigNativeViewer):
     self._sync_model_fields(sim, self.env_idx)
 
 
+# --video-envs: how many envs the recorded video draws (None: mjlab's default, env 0 only).
+_VIDEO_ENVS: int | None = None
+# --video-zoom-out: frames over which the camera pulls back from one env to the grid (None: static).
+_VIDEO_ZOOM: int | None = None
+
+
+class _SpreadOffscreenRenderer(OffscreenRenderer):
+  """mjlab's video renderer, drawing envs 0..n-1 shifted onto the viewer grid (as
+  _SpreadNativeViewer does), with the camera aimed at the grid's middle and backed off to fit
+  it. Only the drawn geoms move; the simulation state is unchanged."""
+
+  def _video_env_ids(self, data) -> tuple[int, ...]:
+    if self._env_ids is None:
+      n = int(data.nworld)
+      count = n if _VIDEO_ENVS is None else min(_VIDEO_ENVS, n)
+      rows = math.ceil(count / math.isqrt(count))
+      cols = math.ceil(count / rows)
+      if _VIDEO_ZOOM is not None:
+        # Start on the env in the middle of the grid, so the zoom out reveals the others all round.
+        primary = min((rows // 2) * cols + cols // 2, count - 1)
+      else:
+        primary = max(0, min(int(self._cfg.env_idx), n - 1))
+      self._env_ids = (primary, *(i for i in range(count) if i != primary))[:count]
+      self._grid = (count, _grid_xy(primary, count, _VISUAL_SPACING))
+      # Close: the scene's own camera on the primary env (drawn in place). Far: aimed at the
+      # grid's middle and backed off to fit it.
+      near_lookat = np.asarray(self._cfg.lookat, dtype=float)
+      far_lookat = near_lookat.copy()
+      far_lookat[:2] -= self._grid[1]
+      self._shots = ((near_lookat, float(self._cfg.distance)),
+                     (far_lookat, self._cfg.distance + 0.9 * max(rows, cols) * _VISUAL_SPACING))
+      self._frame = 0
+    return self._env_ids
+
+  def _place_camera(self) -> None:
+    """Static on the far shot, or (--video-zoom-out) eased from the near shot to the far one."""
+    (near_at, near_d), (far_at, far_d) = self._shots
+    if _VIDEO_ZOOM is None:
+      s = 1.0
+    else:
+      t = min(self._frame / max(_VIDEO_ZOOM, 1), 1.0)
+      s = t * t * (3.0 - 2.0 * t)                     # smoothstep: slow start and end
+      self._frame += 1
+    self._cam.lookat[:] = near_at + s * (far_at - near_at)
+    # Interpolate the distance geometrically, so the pull-back feels even from close to far.
+    self._cam.distance = near_d * (far_d / near_d) ** s
+
+  def update(self, data, debug_vis_callback=None, camera=None) -> None:
+    if _VIDEO_ENVS is None:
+      return super().update(data, debug_vis_callback, camera)
+    if self._renderer is None:
+      raise ValueError("Renderer not initialized. Call 'initialize()' first.")
+    if int(data.nworld) <= 0:
+      return
+    env_ids = self._video_env_ids(data)
+    self._place_camera()
+    count, ref = self._grid
+    primary = env_ids[0]
+    self._sync_model_fields(primary)
+    self._sync_data_fields(data, primary)
+    self._renderer.update_scene(self._data, camera=camera if camera is not None else self._cam,
+                                scene_option=self._opt)
+    if debug_vis_callback is not None:
+      debug_vis_callback(MujocoNativeDebugVisualizer(self._renderer.scene, self._model, env_idx=primary))
+    for env_id in env_ids[1:]:
+      self._sync_model_fields(env_id)
+      self._sync_data_fields(data, env_id)
+      dx, dy = _grid_xy(env_id, count, _VISUAL_SPACING) - ref
+      self._data.geom_xpos[:] += np.array([dx, dy, 0.0])
+      mujoco.mjv_addGeoms(self._model, self._data, self._opt, self._pert, self._catmask, self._renderer.scene)
+    self._sync_model_fields(primary)
+
+
+def _install_spread_video() -> None:
+  rl_env_mod.OffscreenRenderer = _SpreadOffscreenRenderer
+
+
+def _exit_after_video() -> None:
+  """With --video: stop once the video file is written (mjlab's play keeps stepping forever)."""
+  import os
+
+  from mjlab.utils.wrappers import video_recorder
+
+  finish = video_recorder.VideoRecorder._finish_recording
+
+  def _finish_then_exit(self) -> None:
+    path = self.current_video_path      # finish() clears it
+    finish(self)
+    print(f"Saved the video to {path}; exiting (--keep-playing to continue).", flush=True)
+    os._exit(0)
+
+  video_recorder.VideoRecorder._finish_recording = _finish_then_exit
+
+
 class _StatsNativeViewer(_SpreadNativeViewer):
   def reset_environment(self) -> None:
     if _LOGGER is not None:
@@ -202,10 +311,11 @@ def _disable_obs_normalization() -> None:
 
 
 def main() -> None:
-  global _LOGGER, _VISUAL_SPACING
+  global _LOGGER, _VISUAL_SPACING, _VIDEO_ENVS, _VIDEO_ZOOM
 
   parser = argparse.ArgumentParser(
-    description=__doc__, add_help=False, formatter_class=argparse.RawDescriptionHelpFormatter
+    description=__doc__, add_help=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+    allow_abbrev=False,  # mjlab's --video must not be read as --video-envs
   )
   parser.add_argument("--skill", choices=("grasp", "release"), default="grasp")
   parser.add_argument("--scene", default=None, help="scene JSON (default: the skill's)")
@@ -227,8 +337,27 @@ def main() -> None:
     "--visual-spacing",
     type=float,
     default=1.5,
-    help="native viewer only: metres between envs drawn around the selected one "
-    "(does not change the simulation; default: 1.5)",
+    help="metres between envs drawn around the selected one, in the native viewer and the "
+    "--video-envs video (does not change the simulation; default: 1.5)",
+  )
+  parser.add_argument(
+    "--video-envs",
+    type=int,
+    default=None,
+    help="with --video True: draw this many envs in the video, spread on the grid "
+    "(default: env 0 only); --num-envs must be at least this",
+  )
+  parser.add_argument(
+    "--video-zoom-out",
+    type=int,
+    default=None,
+    help="with --video-envs: start close on the middle env and pull back to the whole grid over "
+    "this many frames (eased; default: a static view of the grid)",
+  )
+  parser.add_argument(
+    "--keep-playing",
+    action="store_true",
+    help="with --video: keep running after the video is written (default: exit then)",
   )
   parser.add_argument(
     "--no-obs-normalization",
@@ -244,6 +373,17 @@ def main() -> None:
   ours.scene = ours.scene or str(release_env_cfg.DEFAULT_SCENE if release else DEFAULT_SCENE)
   ours.task = ours.task or str(release_env_cfg.DEFAULT_TASK if release else DEFAULT_TASK)
   _VISUAL_SPACING = ours.visual_spacing
+  if ours.video_envs is not None:
+    if ours.video_envs < 1:
+      raise SystemExit("--video-envs must be at least 1")
+    _VIDEO_ENVS = ours.video_envs
+    _install_spread_video()
+  if not ours.keep_playing:
+    _exit_after_video()
+  if ours.video_zoom_out is not None:
+    if ours.video_envs is None:
+      raise SystemExit("--video-zoom-out needs --video-envs")
+    _VIDEO_ZOOM = ours.video_zoom_out
   scene_cfg = load_scene_config(ours.scene)
   emb = get_embodiment(scene_cfg.robot.embodiment)
   _LOGGER = _JointVelStatsLogger(
