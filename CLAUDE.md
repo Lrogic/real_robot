@@ -14,7 +14,7 @@ The repo lives at `/home/luka/research/real_robot`. Code reaches sibling directo
 - `assets/meshes/` holds the object meshes. They are used by the setup stage's `--meshes-dir` and by the jenga scene JSON's `asset_path`.
 - `trossen_arm/` is the driver source (Python package `trossen_arm`).
 - HF SAM weights load offline from `/bigdata/luka/models/hf`.
-- `sim/mujoco/logs/rsl_rl/` (git-ignored) holds the training runs. `manipulation/policy/options/grasp/<object>/config.yaml` and `options/release/config.yaml` point at checkpoints there.
+- `sim/mujoco/logs/rsl_rl/` (git-ignored) holds the training runs. `manipulation/policy/options/grasp/<object>/config.yaml` and `options/release/<object>/config.yaml` point at checkpoints there.
 
 ## Conda environments
 
@@ -76,7 +76,8 @@ This is a ChArUco eye-to-hand calibration of the D405 against the manipulator ba
 cd /home/luka/research && /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests
 #   test_ik_arm.py skips without trossen_arm (use wxai_mjlab_hw). test_obs_parity.py needs CUDA.
 #   test_actor.py skips if the checkpoint of the grasp config named in policy/config.yaml is missing; test_release_obs.py's checkpoint
-#   test likewise for options/release/config.yaml. test_options.py covers the goal, transport and the sequence.
+#   test likewise for options/release/config.yaml's release. test_options.py covers the goal, transport, the sequence, and the
+#   jenga and tape releases (options/release/{jenga,tape}/config.yaml).
 
 # vision: unittest, since the vision env has no pytest. Run from vision/.
 cd vision && /opt/conda-envs/vision/bin/python -m unittest tests.test_recovery tests.test_tracking_loop -v
@@ -101,9 +102,9 @@ Everything runs in one process: `pipeline.run_stages` (camera arm setup, then se
 5. The other manipulation hooks (`pipeline/robot_arm/manipulation_hooks.py`: `on_mouse`, `after_recovery`, `on_key`, `draw`, `close`) plug in `manipulation/basic_manipulation` (click-to-follow test) or `manipulation/policy`. The policy's `after_recovery` takes the frame's SAM verdict into the pose trust that the next tick uses.
 
 `manipulation/policy/session.py` runs a sequence of options one at a time (`options/sequence.py`), each at its own rate: a policy option at its task's `control_hz`, transport and hold at grasp's. The tick schedule, the step time (the sim-IK goal ramp) and the driver goal time switch when an option starts; startup warns when the rates differ. `--manipulation grasp` runs `[grasp]`; `--manipulation sequence` runs `[grasp, transport, release, hold]`. Each option (`options/base.py`) has a start condition, runs, and ends with success or failure. Success is checked on every tick with a not-untrusted pose and needs `success_ticks` (default 5, in each option's config) passing ticks in a row, so an option can end before its episode does; a policy option that uses up `episode_steps` without that fails:
-- **grasp** (`options/grasp/`): the grasp policy. Its config is per object, like the sim configs: `options/grasp/jenga/config.yaml` and `options/grasp/tape/config.yaml`, and `options.grasp` in `policy/config.yaml` picks one. Each also names the tracked object (`object.tracked_name`) and its symmetry (`object.symmetry`: `box` for jenga, `none` for the tape, which uses the tracked pose as given). A sequence refuses a grasp whose object is not the release's (only jenga has a release). It succeeds when the object is within the task's `lift_threshold` of the lift goal.
-- **transport** (`options/transport/`): IK waypoints with the gripper closed (lift, turn to the goal's box-symmetric copy closest to the held block, across, down to `hover_height_m` above the goal).
-- **release** (`options/release/`): the release policy. It succeeds when the block is within `release_pos_tol`/`release_rot_tol_deg` of the goal, the measured gripper is open (`release_max_closure`) and the TCP is `clear_distance_m` from where it held the block, in the block frame (the real arm has no finger contacts).
+- **grasp** (`options/grasp/`): the grasp policy. Its config is per object, like the sim configs: `options/grasp/jenga/config.yaml` and `options/grasp/tape/config.yaml`, and `options.grasp` in `policy/config.yaml` picks one. Each also names the tracked object (`object.tracked_name`) and its symmetry (`object.symmetry`: `box` for jenga, `none` for the tape, which uses the tracked pose as given). A sequence refuses a grasp whose object is not the release's. It succeeds when the object is within the task's `lift_threshold` of the lift goal.
+- **transport** (`options/transport/`): IK waypoints with the gripper closed (lift, turn to the goal's symmetric copy closest to the held object, across, down). Where it ends follows the release task's `start.arrival`: `ball_cap` (jenga), `hover_height_m` above the goal; `offset` (tape), the goal moved by `start.offset_m` in the anchor frame (rebuilt from the goal: z up, yaw from its spin axis), carried across `carry_extra_m` above that point.
+- **release** (`options/release/`): the release policy. Its config is per object (`options/release/jenga/config.yaml`, `options/release/tape/config.yaml`; `options.release` picks one), and its behaviour follows the checkpoint's task flags (`options/release/config.py`): `goal_symmetry` (`box`, or `spin_z`: the goal spun about its own z to the object's), `start.arrival` (the start region), `release_latch_open` (the first sent open is final) and `retreat_mode`. It succeeds when the object is within `release_pos_tol`/`release_rot_tol_deg` of the goal, the measured gripper is open (`release_max_closure`) and the TCP is clear: `clear_distance_m` from where it held the object, in the object frame (`retreat_mode` height), or `retreat_distance` from the object's centre (`distance`). The real arm has no finger contacts.
 - **hold** (`options/hold/`): sends the last target (TCP and gripper) as a fixed absolute goal every tick. It never ends; `s` or `k` does.
 
 Episodes count sent steps. Normally the next option starts on its own; with `--sequence-safe` the controller waits in `await_next` until `r`. A failure, or the last success, stops the arm at its measured pose (`holding`). The release goal is demonstrated with `--pick-goal` (`options/goal.py`): put the block at the goal and click it, so its tracked pose is saved to `<run>/release_goal.json`; then move it back and press Enter before arming. Later runs read that file. `policy/config.yaml` holds the arm-level settings (robot, embodiment, control, `sim_ik`, safety, the option config paths); each option has its own `config.yaml`. Each tick goes through these modules:
@@ -126,7 +127,7 @@ The deployment re-implements the trained env's interface in plain numpy/mujoco i
 | Real side (`manipulation/policy/`) | Mirrors (`sim/mujoco/src/tabletop_sim/`) | Checked by |
 |---|---|---|
 | `observations.py` | Actor group of `tasks/grasp/env_cfg.py::_observations` and `mdp/observations.py` | `test_obs_parity.py` |
-| `options/release/observations.py` | Actor group of `tasks/release/env_cfg.py::_observations` (relative poses, box-symmetric goal of `mdp/placement.py`) | `test_release_obs.py` |
+| `options/release/observations.py` | Actor group of `tasks/release/env_cfg.py::_observations` (relative poses, symmetric goal of `mdp/placement.py`: box or spin_z) | `test_release_obs.py` |
 | `actions.py` | `ClippedDifferentialIKAction` (relative mode) and binary `GripperAction` in `mdp/actions.py` | `test_actions.py` |
 | `ik.py` | mjlab `DifferentialIKAction.apply_actions`: one damped least-squares solve per 2 ms substep, 25 per policy step. Also the interpolated subgoal of `ClippedDifferentialIKAction` (`interpolate_goal`) | `test_ik_parity.py` |
 | `actor.py` | rsl_rl `MLPModel`. It refuses to load if the run's `params/env.yaml`/`agent.yaml` disagree with the deployment. | `test_actor.py` |

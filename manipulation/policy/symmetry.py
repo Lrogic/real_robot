@@ -5,6 +5,11 @@ A symmetry is a mesh-frame transform S with T @ S showing the same geometry as T
 axes through the box centre. FoundationPose may lock onto any of them; the policy only saw
 the orientations its training resets produced, so the one closest to a reference is reported.
 An object with symmetry "none" has only the identity: its tracked pose is used as given.
+
+A release goal has its own symmetry, from the release task's goal_symmetry: "box" uses the
+tracked object's symmetries (above); "spin_z" counts every turn about the goal's own z axis as
+the same goal (a tape roll about its axis), so the goal used is the one spun to the reference
+(spin_z_closest, the sim's placement.closest_symmetric_quat).
 """
 
 from __future__ import annotations
@@ -17,6 +22,8 @@ import numpy as np
 BOX_SYMMETRY_NAMES = ("identity", "flip_x", "flip_y", "flip_z")
 # object.symmetry of a grasp config -> the names of its symmetries, in symmetries() order.
 SYMMETRY_NAMES = {"box": BOX_SYMMETRY_NAMES, "none": ("identity",)}
+# A release task's goal_symmetry values the real arm runs.
+GOAL_SYMMETRIES = ("box", "spin_z")
 
 
 def rotation_angle(Ra, Rb) -> float:
@@ -79,3 +86,22 @@ def select_closest(T_raw, symmetries: Sequence[np.ndarray], R_ref) -> SymmetryCh
     angles = tuple(rotation_angle(R_ref, T[:3, :3]) for T in poses)
     k = int(np.argmin(angles))
     return SymmetryChoice(k, poses[k], angles)
+
+
+def rot_z(angle: float) -> np.ndarray:
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def spin_z_closest(T, R_ref) -> np.ndarray:
+    """T (4x4) turned about its own z axis to the spin nearest R_ref: T @ Rz(theta), with theta the
+    twist about z of T^-1 R_ref (swing-twist: the quaternion (w, 0, 0, z) normalized). The
+    rotation left between the result and R_ref is the angle between their z axes."""
+    from .observations import quat_wxyz_from_matrix
+
+    T = np.asarray(T, dtype=np.float64)
+    w, _, _, z = quat_wxyz_from_matrix(T[:3, :3].T @ np.asarray(R_ref, dtype=np.float64))
+    theta = 0.0 if np.hypot(w, z) < 1e-9 else 2.0 * np.arctan2(z, w)
+    out = T.copy()
+    out[:3, :3] = T[:3, :3] @ rot_z(theta)
+    return out

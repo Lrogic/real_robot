@@ -1,18 +1,31 @@
-# The transport option: carry the grasped block from the end of the grasp to just above the release
-# goal with the gripper closed, along TCP waypoints. Heights are of the block's centre above the
-# goal's. Lengths in metres. The arm-level settings (control, IK, safety) are in ../../config.yaml.
+# The transport option: carry the grasped object from the end of the grasp to where the release
+# policy starts, with the gripper closed, along TCP waypoints. Lengths in metres. The arm-level
+# settings (control, IK, safety) are in ../../config.yaml.
 
-# 1 lift straight up to lift_height_m, 2 turn in place to the goal orientation (the goal's box-
-# symmetric copy closest to the held block), 3 across at that height, 4 down to hover_height_m.
+# 1 lift straight up to the carrying height, 2 turn in place to the goal orientation (the goal's
+# symmetric copy closest to the held object, by the release task's goal_symmetry), 3 across at
+# that height, 4 down to the end. Where the end is follows the release task's start.arrival:
+#   ball_cap (the jenga releases): the object's centre hover_height_m above the goal's, carried
+#     across with it lift_height_m above the goal.
+#   offset (the tape on the ruler): the object at the goal moved by the task's start.offset_m in
+#     the anchor frame (past the ruler's end), carried across carry_extra_m above that end pose.
+#     The lift is only lift_height_m straight up; the turn then rises the rest of the way (a TCP
+#     pointing down stops at joint_3's soft limit about 0.19 m up).
+#     0 crosses at the end's height (no descent): safe while the way across stays clear of the
+#     relative objects, as when the ruler points back toward the robot; raise it otherwise.
+# 0.06 was too high for a jenga tower goal at about (0.34, -0.13): carrying the block across with
+# the tool pointing down, joint_3 reaches its soft limit and the TCP sinks about 2 cm below the
+# carrying height, so the across waypoint is never reached (jenga_test3).
 lift_height_m: 0.06
 hover_height_m: 0.02
+carry_extra_m: 0.0
 # Limits on the commanded TCP motion per second (one policy step moves at most this / control_hz).
 max_speed_m_s: 0.05
 max_rot_speed_deg_s: 30.0
 # The command moves on to the next waypoint once the measured TCP is this close to the current
-# one. At the last waypoint (hover), transport succeeds when the block is where the release
-# policy starts (the release task's start: within ball_radius of the goal, at least
-# min_height_above_goal above it) and the TCP is within the final tolerances or has settled
+# one. At the last waypoint, transport succeeds when the object is where the release policy
+# starts (the release task's start region, ReleaseConfig.start_problem) and the TCP is within the
+# final tolerances or has settled
 # (moved less than settle_m over settle_s; joint friction can stop it a few mm short).
 via_pos_tol_m: 0.015
 via_rot_tol_deg: 5.0
@@ -25,4 +38,4 @@ success_ticks: 5
 # Failure: not at the hover pose this long after the start, or the block moved this far from where
 # it sat in the gripper at the start (slipped or dropped).
 timeout_s: 30.0
-max_slip_m: 0.02
+max_slip_m: 0.05

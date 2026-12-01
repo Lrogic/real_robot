@@ -40,6 +40,32 @@ def arm():
     return ArmConfig.load()
 
 
+RELEASE_DIR = Path(__file__).resolve().parents[1] / "options" / "release"
+
+
+def _release_cfg(arm, name: str) -> ReleaseConfig:
+    """options/release/<name>/config.yaml; skips when its checkpoint (and so its saved task) is missing."""
+    path = RELEASE_DIR / name / "config.yaml"
+    try:
+        return ReleaseConfig.load(arm, path)
+    except ValueError as error:
+        if "params" in str(error) or "checkpoint" in str(error):
+            pytest.skip(f"{name} release checkpoint missing: {error}")
+        raise
+
+
+@pytest.fixture(scope="module")
+def jenga(arm):
+    """The jenga release: goal_symmetry box, ball_cap arrival, no latch, retreat_mode height."""
+    return _release_cfg(arm, "jenga")
+
+
+@pytest.fixture(scope="module")
+def tape(arm):
+    """The tape release: goal_symmetry spin_z, offset arrival, latch, retreat_mode distance."""
+    return _release_cfg(arm, "tape")
+
+
 def _rz(yaw):
     c, s = math.cos(yaw), math.sin(yaw)
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
@@ -204,8 +230,8 @@ def test_grasp_fails_when_its_episode_runs_out(arm):
     assert step.status == FAILURE and "no success in 3 steps" in step.reason
 
 
-def test_release_needs_the_gripper_open_and_the_tcp_clear(arm):
-    cfg = replace(ReleaseConfig.load(arm), success_ticks=1)
+def test_release_needs_the_gripper_open_and_the_tcp_clear(arm, jenga):
+    cfg = replace(jenga, success_ticks=1)
     option = ReleaseOption(cfg, ZeroActor(), 1.0)
     pose = ObjectPose(np.zeros(3), np.eye(3))
     goal = obs.make_T(np.eye(3), [0.3, 0.0, 0.08])
@@ -233,11 +259,11 @@ class ConstActor:
         return self.action
 
 
-def test_each_policy_option_uses_its_own_action_scales(arm):
+def test_each_policy_option_uses_its_own_action_scales(arm, jenga):
     """A release trained with other ee_pos_scale / ee_rot_scale than the grasp steps by its own."""
     action = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0]
     grasp_cfg = replace(GraspConfig.load(arm), ee_pos_scale=0.01, ee_rot_scale=0.05)
-    release_cfg = replace(ReleaseConfig.load(arm), ee_pos_scale=0.03, ee_rot_scale=0.2)
+    release_cfg = replace(jenga, ee_pos_scale=0.03, ee_rot_scale=0.2)
     grasp, release = GraspOption(grasp_cfg, ConstActor(action), 1.0), ReleaseOption(release_cfg, ConstActor(action), 1.0)
     T_tcp = obs.make_T(np.diag([1.0, -1.0, -1.0]), [0.3, 0.0, 0.12])
     pose = ObjectPose(grasp_cfg.box_center, grasp_cfg.T_base_initial[:3, :3])
@@ -255,10 +281,10 @@ def test_each_policy_option_uses_its_own_action_scales(arm):
         assert math.isclose(rotation_angle(T_goal[:3, :3], T_tcp[:3, :3]), cfg.ee_rot_scale, abs_tol=1e-9)
 
 
-def test_release_start_region_can_be_overridden(arm, tmp_path):
+def test_release_start_region_can_be_overridden(arm, jenga, tmp_path):
     import yaml
 
-    path = Path(arm.options["release"])
+    path = RELEASE_DIR / "jenga" / "config.yaml"
     raw = yaml.safe_load(path.read_text())
     if raw["policy"]["checkpoint"] is not None:
         raw["policy"]["checkpoint"] = str((path.parent / raw["policy"]["checkpoint"]).resolve())
@@ -391,8 +417,8 @@ def _stalled_transport(arm, start_region, settle_steps=40):
     return step, None
 
 
-def test_transport_ends_where_release_starts_even_if_the_arm_stops_short(arm):
-    release = ReleaseConfig.load(arm)
+def test_transport_ends_where_release_starts_even_if_the_arm_stops_short(arm, jenga):
+    release = jenga
     step, _ = _stalled_transport(arm, release.start_problem)
     assert step.status == SUCCESS and "settled" in step.reason, step.reason
     # Settled outside the release start region: keep waiting, then time out.
@@ -400,8 +426,8 @@ def test_transport_ends_where_release_starts_even_if_the_arm_stops_short(arm):
     assert step.status == FAILURE and "not at the hover pose" in step.reason
 
 
-def test_release_starts_only_in_its_start_region(arm):
-    release = ReleaseConfig.load(arm)
+def test_release_starts_only_in_its_start_region(arm, jenga):
+    release = jenga
     goal = obs.make_T(np.eye(3), [0.3, 0.0, 0.08])
     up = lambda dz, dx=0.0: obs.make_T(np.eye(3), [0.3 + dx, 0.0, 0.08 + dz])  # noqa: E731
     assert release.start_problem(up(0.02), goal) is None
@@ -409,8 +435,8 @@ def test_release_starts_only_in_its_start_region(arm):
     assert "from the goal" in release.start_problem(up(0.02, dx=0.05), goal)
 
 
-def test_release_observes_its_last_sent_action(arm):
-    option = ReleaseOption(ReleaseConfig.load(arm), ZeroActor(), 1.0)
+def test_release_observes_its_last_sent_action(arm, jenga):
+    option = ReleaseOption(jenga, ZeroActor(), 1.0)
     pose = ObjectPose(np.zeros(3), np.eye(3))
     goal = obs.make_T(np.eye(3), [0.3, 0.0, 0.08])
     held = obs.make_T(np.eye(3), [0.3, 0.0, 0.1])
@@ -435,3 +461,173 @@ def test_tick_schedule_switches_rate_from_the_last_tick():
     assert schedule.due(0.06)[0] is False and schedule.due(0.1001)[0] is True
     schedule.set_period(0.05)
     assert schedule.due(0.149)[0] is False and schedule.due(0.1501)[0] is True
+
+
+# ----- the tape release: spin_z goal, offset arrival, latch, retreat by distance -----------------
+
+
+def _tape_goal(tape, yaw_deg=50.0, spin_deg=0.0, at=(0.33, -0.24, 0.255)):
+    """A demonstrated goal: the task's goal_pose orientation under an anchor yaw, spun about its own z."""
+    from manipulation.policy.symmetry import rot_z
+
+    R = rot_z(math.radians(yaw_deg)) @ obs.quat_wxyz_to_matrix(tape.goal_in_anchor[3:]) @ rot_z(math.radians(spin_deg))
+    return obs.make_T(R, at)
+
+
+def test_tape_release_reads_its_flags_from_the_task(tape, jenga):
+    assert (tape.goal_symmetry, tape.arrival, tape.latch_open, tape.retreat_mode) == ("spin_z", "offset", True, "distance")
+    assert tape.offset_m == (0.0, 0.10, 0.03) and tape.retreat_distance == 0.1
+    assert (jenga.goal_symmetry, jenga.arrival, jenga.latch_open, jenga.retreat_mode) == ("box", "ball_cap", False, "height")
+
+
+@pytest.mark.parametrize("spin", [0.0, 37.0, -120.0, 180.0])
+def test_tape_anchor_is_rebuilt_from_the_goal_whatever_its_spin(tape, spin):
+    from manipulation.policy.symmetry import rot_z
+
+    R = tape.anchor_rotation(_tape_goal(tape, yaw_deg=50.0, spin_deg=spin))
+    np.testing.assert_allclose(R, rot_z(math.radians(50.0)), atol=1e-9)
+
+
+def test_tape_start_region_is_around_the_offset_point(tape):
+    goal = _tape_goal(tape, spin_deg=25.0)
+    R = tape.anchor_rotation(goal)
+    at = lambda local: obs.make_T(goal[:3, :3], goal[:3, 3] + R @ (np.asarray(tape.offset_m) + local))  # noqa: E731
+    assert tape.start_problem(at([0.0, 0.0, 0.0]), goal) is None
+    assert tape.start_problem(at([0.02, -0.02, 0.03]), goal) is None          # inside 2 std + 15 mm
+    assert "where release starts" in tape.start_problem(at([0.0, -0.05, 0.0]), goal)
+    # The goal itself (the roll already on the ruler) is not a start.
+    assert tape.start_problem(goal, goal) is not None
+
+
+def test_tape_goal_is_spun_to_the_roll(tape):
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(tape, spin_deg=0.0)
+    roll = _tape_goal(tape, spin_deg=140.0)
+    roll[:3, 3] += [0.01, 0.0, 0.0]
+    chosen = tape.goal_for(goal, roll, pose)
+    assert rotation_angle(chosen[:3, :3], roll[:3, :3]) < 1e-6           # only spin differed
+    tilted = obs.make_T(obs.quat_wxyz_to_matrix([math.cos(0.1), math.sin(0.1), 0, 0]) @ roll[:3, :3], roll[:3, 3])
+    # What is left is the tilt of the roll's axis away from the goal's: the angle between their z axes.
+    axes = math.acos(float(np.clip(goal[:3, 2] @ tilted[:3, 2], -1.0, 1.0)))
+    assert axes > 0.05
+    assert math.isclose(rotation_angle(tape.goal_for(goal, tilted, pose)[:3, :3], tilted[:3, :3]), axes, abs_tol=1e-6)
+
+
+def test_tape_transport_crosses_at_the_offset_height_and_ends_where_release_starts(arm, tape):
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(tape)
+    T_tcp = obs.make_T(np.diag([1.0, -1.0, -1.0]), [0.36, 0.0, 0.10])        # pointing down
+    T_tcp_obj = obs.make_T(_rz(0.7), [0.0, -0.04, 0.0])                       # roll beside the fingers
+    option = TransportOption(TransportConfig.load(arm.options["transport"]), 0.05, arm.gripper_closed,
+                             tape.start_problem, release=tape)
+    assert option.start(_ctx(pose, T_tcp @ T_tcp_obj, T_tcp, goal=goal)) is None
+    lift, turn, across, down = option.waypoints
+    # Up lift_height_m with the tool still pointing down, then the turn rises to the end's height
+    # (carry_extra_m 0): no descent at the end.
+    assert np.isclose(lift[2, 3], T_tcp[2, 3] + option.cfg.lift_height_m) and np.allclose(lift[:3, :3], T_tcp[:3, :3])
+    assert np.isclose(turn[2, 3], down[2, 3]) and np.isclose(across[2, 3], down[2, 3])
+    assert np.allclose(turn[:3, :3], down[:3, :3]) and np.allclose(turn[:2, 3], lift[:2, 3])
+    for i in range(4000):
+        step = option.tick(_ctx(pose, T_tcp @ T_tcp_obj, T_tcp, now=0.05 * i, goal=goal))
+        if step.status != RUNNING:
+            break
+        option.stepped(step.target)
+        T_tcp = step.target.T_base_target
+    assert step.status == SUCCESS, step.reason
+    T_obj = T_tcp @ T_tcp_obj
+    assert tape.start_problem(T_obj, tape.goal_for(goal, T_obj, pose)) is None
+    R = tape.anchor_rotation(goal)
+    np.testing.assert_allclose(R.T @ (T_obj[:3, 3] - goal[:3, 3]), tape.offset_m, atol=1e-6)
+
+
+class SequenceActor:
+    """Arm still; gripper commands from a list (+1 open, -1 close), then the last one."""
+
+    def __init__(self, gripper):
+        self.gripper, self.n = list(gripper), 0
+
+    def __call__(self, vector):
+        g = self.gripper[min(self.n, len(self.gripper) - 1)]
+        self.n += 1
+        return np.r_[np.zeros(6), g]
+
+
+def _release_ticks(cfg, gripper_cmds):
+    option = ReleaseOption(cfg, SequenceActor(gripper_cmds), 1.0)
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(cfg) if cfg.goal_symmetry == "spin_z" else obs.make_T(np.eye(3), [0.3, 0.0, 0.08])
+    if cfg.arrival == "offset":
+        held = cfg.transport_object_target(goal, 0.0)
+    else:
+        held = goal.copy()
+        held[2, 3] += 0.02
+    T_tcp = held @ obs.make_T(np.eye(3), [0.0, 0.04, 0.0])
+    assert option.start(_ctx(pose, held, T_tcp, goal=goal, gripper=cfg.gripper_closed)) is None
+    sent = []
+    for _ in range(len(gripper_cmds)):
+        step = option.tick(_ctx(pose, held, T_tcp, goal=goal, gripper=cfg.gripper_closed))
+        sent.append(step.target.gripper_open)
+        option.stepped(step.target)
+    return sent
+
+
+def test_latched_release_keeps_the_gripper_open_after_the_first_open(tape, jenga):
+    cmds = [-1, -1, 1, -1, -1, 1, -1]
+    assert _release_ticks(tape, cmds) == [False, False, True, True, True, True, True]
+    assert _release_ticks(jenga, cmds) == [c > 0 for c in cmds]      # not latched: as commanded
+
+
+def test_tape_release_succeeds_only_once_the_tcp_is_away_from_the_roll(tape):
+    cfg = replace(tape, success_ticks=1)
+    option = ReleaseOption(cfg, ZeroActor(), 1.0)
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(cfg)
+    held = cfg.transport_object_target(goal, 0.0)
+    T_tcp = held @ obs.make_T(np.eye(3), [0.0, 0.04, 0.0])
+    assert option.start(_ctx(pose, held, T_tcp, goal=goal, gripper=cfg.gripper_closed)) is None
+    hung = goal.copy()
+    near = obs.make_T(T_tcp[:3, :3], hung[:3, 3] + [0.0, 0.0, -0.06])           # open, 60 mm from the centre
+    step = option.tick(_ctx(pose, hung, near, goal=goal, gripper=cfg.gripper_open))
+    assert step.status == RUNNING and "from the object's centre" in step.record["check"]
+    away = obs.make_T(T_tcp[:3, :3], hung[:3, 3] + [0.08, 0.0, -0.08])          # 113 mm
+    assert option.tick(_ctx(pose, hung, away, goal=goal, gripper=cfg.gripper_open)).status == SUCCESS
+
+
+def test_a_flipped_tape_goal_is_turned_back_to_the_trained_way(arm, tape):
+    """The roll looks the same flipped: a goal tracked with its axis reversed gives the same anchor,
+    goal and transport end as the trained way round."""
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(tape, yaw_deg=50.0, spin_deg=30.0)
+    flipped = goal.copy()
+    flipped[:3, :3] = goal[:3, :3] @ np.diag([1.0, -1.0, -1.0])
+    np.testing.assert_allclose(tape.canonical_goal(flipped), goal, atol=1e-12)
+    np.testing.assert_allclose(tape.anchor_rotation(flipped), tape.anchor_rotation(goal), atol=1e-12)
+    roll = _tape_goal(tape, spin_deg=-70.0)
+    np.testing.assert_allclose(tape.goal_for(flipped, roll, pose), tape.goal_for(goal, roll, pose), atol=1e-12)
+    assert tape.anchor_problem(goal) is None and tape.anchor_problem(flipped) is None
+
+
+def test_a_tape_goal_outside_the_trained_yaw_is_refused(arm, tape):
+    pose = ObjectPose(np.zeros(3), np.eye(3), "none")
+    goal = _tape_goal(tape, yaw_deg=0.0)                     # trained 50 +- 10 deg
+    assert "anchor yaw" in tape.anchor_problem(goal)
+    assert tape.anchor_problem(_tape_goal(tape, yaw_deg=65.0)) is None    # within the 10 deg to spare
+    T_tcp = obs.make_T(np.diag([1.0, -1.0, -1.0]), [0.36, 0.0, 0.10])
+    T_obj = T_tcp @ obs.make_T(np.eye(3), [0.0, -0.04, 0.0])
+    option = TransportOption(TransportConfig.load(arm.options["transport"]), 0.05, arm.gripper_closed,
+                             tape.start_problem, release=tape)
+    assert "anchor yaw" in option.start(_ctx(pose, T_obj, T_tcp, goal=goal))
+    release = ReleaseOption(tape, ZeroActor(), 1.0)
+    assert "anchor yaw" in release.start(_ctx(pose, T_obj, T_tcp, goal=goal, gripper=tape.gripper_closed))
+
+
+def test_jenga_transport_keeps_the_straight_lift(arm, jenga):
+    pose = ObjectPose(np.zeros(3), np.eye(3))
+    T_tcp = obs.make_T(np.diag([1.0, -1.0, -1.0]), [0.30, -0.05, 0.08])
+    goal = obs.make_T(np.eye(3), [0.30, 0.10, 0.075])
+    option = TransportOption(TransportConfig.load(arm.options["transport"]), 0.05, arm.gripper_closed,
+                             jenga.start_problem, release=jenga)
+    assert option.start(_ctx(pose, T_tcp @ obs.make_T(np.eye(3), [0, 0, 0.01]), T_tcp, goal=goal)) is None
+    lift, turn, _, down = option.waypoints
+    assert np.isclose(lift[2, 3], down[2, 3] + option.cfg.lift_height_m - option.cfg.hover_height_m)
+    assert np.allclose(turn[:3, 3], lift[:3, 3])                         # the turn is in place

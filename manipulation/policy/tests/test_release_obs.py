@@ -51,6 +51,18 @@ def test_relative_pose_and_closest_goal_match_the_sim():
         assert min(float(torch.abs(sim - mine).max()), float(torch.abs(sim + mine).max())) < 1e-5
 
 
+def test_spin_z_goal_matches_the_sim():
+    placement = pytest.importorskip("tabletop_sim.tasks.release.mdp.placement")
+
+    rng = np.random.default_rng(1)
+    pose = ObjectPose(np.zeros(3), np.eye(3))
+    for _ in range(200):
+        T_goal, T_obj = _random_T(rng), _random_T(rng)
+        sim = placement.closest_symmetric_quat(_quat(T_goal).float(), _quat(T_obj).float(), "spin_z")[0].double()
+        mine = _quat(closest_goal(T_goal, T_obj, pose, "spin_z"))[0]
+        assert min(float(torch.abs(sim - mine).max()), float(torch.abs(sim + mine).max())) < 1e-4
+
+
 def test_release_vector_layouts():
     pose = ObjectPose(np.zeros(3), np.eye(3))
     T_tcp = obs.make_T(np.eye(3), [0.25, 0.0, 0.17])

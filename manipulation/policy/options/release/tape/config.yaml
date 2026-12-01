@@ -1,0 +1,33 @@
+# The tape release option: the MuJoCo release policy that slides the held tape roll onto a ruler
+# taped to the top of a box, lets go once (the gripper latches open), and backs away from the roll.
+# Relative paths are relative to this file. The arm-level settings (control, IK, safety) are in
+# ../../../config.yaml.
+#
+# What the task's flags make the option and the transport before it do (options/release/config.py):
+# goal_symmetry spin_z (the goal turned about the roll's axis to the held roll's spin), start.arrival
+# offset (transport leaves the roll at the goal + start.offset_m in the anchor frame, past the
+# ruler's end, and release starts within the generator's region around it), release_latch_open
+# (the first open command is final) and retreat_mode distance (success needs the TCP
+# retreat_distance from the roll's centre).
+#
+# On the arm: the box near the training anchor (base about (0.435, -0.336), within 5 cm), turned
+# 40 to 60 deg so the ruler points roughly at the robot's base (below ~40 deg the IK's joint_4 runs
+# into its soft limit), and the goal demonstrated with --pick-goal with the roll hung on the ruler
+# about 2 cm in from its end.
+
+sim:
+  # The release scene and task the policy was trained on. null reads the copy the checkpoint's
+  # run saved (<run>/params/scene.json, task.json).
+  scene: null
+  task: null
+
+policy:
+  # rsl_rl checkpoint; its run's params/env.yaml must have the RELEASE_TERMS actor layout.
+  checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/release_tape/2026-11-30_13-05-14/model_900.pt
+
+success:
+  # As ../jenga/config.yaml: placed within the task's tolerances, the gripper open and the TCP
+  # clear, on success_ticks not-untrusted ticks in a row. Clear here is the task's retreat_distance
+  # from the roll's centre (retreat_mode distance); clear_distance_m only applies to retreat_mode
+  # height.
+  success_ticks: 5

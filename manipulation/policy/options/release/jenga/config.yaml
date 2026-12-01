@@ -1,6 +1,6 @@
-# The release option: the MuJoCo release policy, which sets the held block at a goal relative to
+# The jenga release option: the MuJoCo release policy, which sets the held block at a goal relative to
 # two supports, opens and backs away. Relative paths are relative to this file. The arm-level
-# settings (control, IK, safety) are in ../../config.yaml.
+# settings (control, IK, safety) are in ../../../config.yaml.
 
 sim:
   # The release scene and task the policy was trained on. Read for: the relative placement (the
@@ -14,12 +14,12 @@ policy:
   # rsl_rl checkpoint; its run's params/env.yaml must have the release actor terms
   # (one of the layouts in options/release/observations.py, picked from the run's env.yaml) and
   # the same actions. Its control_hz may differ from grasp's: release then ticks at its own rate.
-  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_flat/2026-11-27_12-16-39/model_1300.pt
-  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
+  # checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/release_bridge_flat/2026-11-27_12-16-39/model_1300.pt
+  # checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide/2026-11-27_16-52-50/model_800.pt
   # 10 Hz, actor layout RELEASE_TERMS (last_action, no object_pose):
-  # checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
+  # checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_close/2026-11-29_14-30-47/model_800.pt
   # 10 Hz, doubled action scales (ee_pos_scale 0.02, ee_rot_scale 0.1):
-  checkpoint: ../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_ramp_double_actions/2026-11-29_16-53-42/model_500.pt
+  checkpoint: ../../../../../sim/mujoco/logs/rsl_rl/release_bridge_wide_10hz_ramp_double_actions/2026-11-29_16-53-42/model_500.pt
 
 start:
   # The region release starts in, which transport also has to reach: the block within ball_radius

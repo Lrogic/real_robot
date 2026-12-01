@@ -668,7 +668,7 @@ def build_options(cfg: ArmConfig, grasp_cfg: GraspConfig, mode: str, control: ct
         # Transport and hold have no trained rate: they tick at grasp's.
         base_hz = grasp_cfg.control_hz
         options += [TransportOption(transport_cfg, control.step_time_s, cfg.gripper_closed, release_cfg.start_problem,
-                                    control_hz=base_hz),
+                                    control_hz=base_hz, release=release_cfg),
                     ReleaseOption(release_cfg, release_actor, cfg.control.action_scale, release_terms),
                     HoldOption(control_hz=base_hz)]
         described.update(transport=jsonable(transport_cfg), release=release_cfg.describe(), hold={"name": "hold"})

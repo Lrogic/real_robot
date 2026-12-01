@@ -3,7 +3,8 @@
 Mirrors the actor group of tabletop_sim/tasks/release/env_cfg.py::_observations: grasp's
 joint, TCP, gripper and object terms, then tcp_to_obj_pose and obj_to_goal_pose from
 tabletop_sim/tasks/release/mdp/observations.py (observations.relative_pose). The goal
-orientation is the box-symmetric copy closest to the object's (perceived_obj_to_goal_pose).
+orientation is the symmetric copy closest to the object's (perceived_obj_to_goal_pose): with
+goal_symmetry "box" the tracked object's box copies, with "spin_z" the goal spun about its own z.
 
 Two actor layouts exist; the checkpoint's params/env.yaml says which one it was trained with
 (release_layout):
@@ -20,6 +21,7 @@ import numpy as np
 
 from ... import observations as obs
 from ...object_pose import ObjectPose
+from ...symmetry import spin_z_closest
 
 RELEASE_TERMS_V1 = (
     ("qpos", 8),
@@ -57,13 +59,19 @@ def release_layout(checkpoint) -> tuple:
                      f"({[[n for n, _ in layout] for layout in RELEASE_LAYOUTS]})")
 
 
-def closest_goal(T_base_goal: np.ndarray, T_base_obj: np.ndarray, pose: ObjectPose) -> np.ndarray:
-    return pose.closest(T_base_goal, T_base_obj[:3, :3]).T
+def closest_goal(T_base_goal: np.ndarray, T_base_obj: np.ndarray, pose: ObjectPose,
+                 goal_symmetry: str = "box") -> np.ndarray:
+    """The goal copy closest to the object's orientation (the release task's goal_symmetry)."""
+    if goal_symmetry == "spin_z":
+        return spin_z_closest(T_base_goal, T_base_obj[:3, :3])
+    if goal_symmetry == "box":
+        return pose.closest(T_base_goal, T_base_obj[:3, :3]).T
+    raise ValueError(f"unknown goal_symmetry {goal_symmetry!r}")
 
 
 def release_terms(*, arm_q=None, arm_qd=None, gripper_q=None, gripper_qd=None, T_base_tcp=None,
                   T_base_obj=None, T_base_goal=None, pose: ObjectPose, gripper_open: float,
-                  gripper_closed: float, last_action=None) -> Dict[str, np.ndarray]:
+                  gripper_closed: float, last_action=None, goal_symmetry: str = "box") -> Dict[str, np.ndarray]:
     """Every release actor term whose inputs are given (gripper_q: the hardware's one coordinate)."""
     carriage = None if gripper_q is None else obs.carriages_from_gripper(gripper_q)
     carriage_d = None if gripper_qd is None else obs.carriages_from_gripper(gripper_qd)
@@ -75,7 +83,8 @@ def release_terms(*, arm_q=None, arm_qd=None, gripper_q=None, gripper_qd=None, T
         if T_base_tcp is not None:
             terms["tcp_to_obj_pose"] = obs.relative_pose(T_base_tcp, T_base_obj)
         if T_base_goal is not None:
-            terms["obj_to_goal_pose"] = obs.relative_pose(T_base_obj, closest_goal(T_base_goal, T_base_obj, pose))
+            terms["obj_to_goal_pose"] = obs.relative_pose(
+                T_base_obj, closest_goal(T_base_goal, T_base_obj, pose, goal_symmetry))
     if last_action is not None:
         terms["last_action"] = np.clip(np.asarray(last_action, dtype=np.float64), -1.0, 1.0)
     return terms

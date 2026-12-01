@@ -1,11 +1,19 @@
-"""The transport option: carry the grasped block to just above the release goal.
+"""The transport option: carry the grasped object to where the release policy starts.
 
-Start: a trusted block pose, the robot state and a release goal. The block's pose in the TCP
-frame is measured once (T_tcp_obj); the goal's box-symmetric copy closest to the held block's
-orientation is the one to place, so the final TCP is (that goal raised by hover_height_m) @
-inv(T_tcp_obj). The TCP then goes through four waypoints: up until the block is
-lift_height_m above the goal, a turn in place to the final orientation, across at that
-height, and down to the final TCP. The gripper stays closed.
+Start: a trusted object pose, the robot state and a release goal. The object's pose in the TCP
+frame is measured once (T_tcp_obj); the goal's symmetric copy closest to the held object's
+orientation is the one to place (the release's goal_symmetry). Where the object is left depends
+on the release task's start.arrival (ReleaseConfig.transport_object_target): ball_cap, that goal
+raised by hover_height_m; offset, the goal moved by the task's start.offset_m in the anchor frame
+(e.g. past the end of a ruler a roll is then slid onto). The final TCP is that object pose @
+inv(T_tcp_obj). The TCP goes through four waypoints: up to the carrying height, a turn in place
+to the final orientation, across at that height, and down to the final TCP (offset: up only
+lift_height_m, then the turn while rising to the carrying height; and the goal's anchor must be in
+the trained yaw range, ReleaseConfig.anchor_problem). The carrying height
+is lift_height_m above the goal (ball_cap: the object lift_height_m - hover_height_m above its
+final pose), or carry_extra_m above the final pose (offset: 0 crosses at the final height, so
+there is no descent; raise it when the way across passes over the relative objects). The gripper
+stays closed.
 
 Each tick moves the commanded TCP toward the current waypoint by at most max_speed_m_s and
 max_rot_speed_deg_s times the step time. The command starts at the measured TCP and then
@@ -42,6 +50,7 @@ class TransportConfig:
     path: Path
     lift_height_m: float
     hover_height_m: float
+    carry_extra_m: float
     max_speed_m_s: float
     max_rot_speed_deg_s: float
     via_pos_tol_m: float
@@ -63,8 +72,10 @@ class TransportConfig:
         if unknown or missing:
             raise ValueError(f"{path}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
         cfg = cls(path=path, **{n: (int if n == "success_ticks" else float)(raw[n]) for n in names})
-        if any(getattr(cfg, n) <= 0 for n in names if n != "hover_height_m") or cfg.hover_height_m < 0:
-            raise ValueError(f"{path}: every value must be > 0 (hover_height_m >= 0)")
+        at_least_zero = ("hover_height_m", "carry_extra_m")
+        if any(getattr(cfg, n) <= 0 for n in names if n not in at_least_zero) or any(
+                getattr(cfg, n) < 0 for n in at_least_zero):
+            raise ValueError(f"{path}: every value must be > 0 ({', '.join(at_least_zero)} >= 0)")
         if cfg.lift_height_m < cfg.hover_height_m:
             raise ValueError(f"{path}: lift_height_m must be >= hover_height_m")
         return cfg
@@ -85,12 +96,23 @@ def step_toward(T_from: np.ndarray, T_to: np.ndarray, max_dp: float, max_dr: flo
     return make_T(rotvec_to_matrix(dr) @ T_from[:3, :3], T_from[:3, 3] + dp), dp, dr, reached
 
 
-def waypoints(T_tcp: np.ndarray, T_tcp_final: np.ndarray, rise: float) -> List[np.ndarray]:
-    """lift, turn, across, down. rise: how far the final TCP is below the carrying height."""
-    z_high = max(T_tcp[2, 3], T_tcp_final[2, 3] + rise)
-    lift = T_tcp.copy()
-    lift[2, 3] = z_high
-    turn = make_T(T_tcp_final[:3, :3], lift[:3, 3])
+def waypoints(T_tcp: np.ndarray, T_tcp_final: np.ndarray, rise: float,
+              lift_first: Optional[float] = None) -> List[np.ndarray]:
+    """lift, turn, across, down. rise: how far the final TCP is below the carrying height.
+    lift_first None: lift straight up to the carrying height, then turn in place. lift_first h:
+    lift straight up by h only, then turn to the final orientation while rising the rest of the
+    way (as the release start generator does: raising a TCP that points down runs joint_3 into
+    its soft limit about 0.19 m up, while one turning toward horizontal can go higher)."""
+    if lift_first is None:
+        z_high = max(T_tcp[2, 3], T_tcp_final[2, 3] + rise)
+        lift = T_tcp.copy()
+        lift[2, 3] = z_high
+        turn = make_T(T_tcp_final[:3, :3], lift[:3, 3])
+    else:
+        lift = T_tcp.copy()
+        lift[2, 3] += lift_first
+        z_high = max(lift[2, 3], T_tcp_final[2, 3] + rise)
+        turn = make_T(T_tcp_final[:3, :3], [lift[0, 3], lift[1, 3], z_high])
     across = T_tcp_final.copy()
     across[2, 3] = z_high
     return [lift, turn, across, T_tcp_final.copy()]
@@ -100,10 +122,13 @@ class TransportOption(Option):
     name = "transport"
 
     def __init__(self, cfg: TransportConfig, step_time_s: float, gripper_closed: float,
-                 start_region: Optional[Callable] = None, control_hz: float = 20.0):
-        """start_region(T_obj, T_goal) -> None, or why the block is not where the next option starts.
-        step_time_s: one tick's motion time at control_hz (the session passes the grasp rate's)."""
+                 start_region: Optional[Callable] = None, control_hz: float = 20.0, release=None):
+        """start_region(T_obj, T_goal) -> None, or why the object is not where the next option starts.
+        step_time_s: one tick's motion time at control_hz (the session passes the grasp rate's).
+        release: the ReleaseConfig whose goal_symmetry and start.arrival say which goal copy to
+        place and where to leave the object; None: the tracked object's symmetry and hover."""
         self.cfg, self.step_time_s, self.gripper_closed = cfg, step_time_s, gripper_closed
+        self.release = release
         self.control_hz = float(control_hz)
         self.start_region = start_region
         self.streak = SuccessStreak(cfg.success_ticks)
@@ -125,11 +150,24 @@ class TransportOption(Option):
             return "waiting for a trusted object pose"
         T_tcp, T_obj = ctx.T_compose, ctx.T_obj
         self.T_tcp_obj = np.linalg.inv(T_tcp) @ T_obj
-        self._goal = ctx.pose.closest(ctx.T_base_goal, T_obj[:3, :3]).T
-        self.T_obj_final = self._goal.copy()
-        self.T_obj_final[2, 3] += self.cfg.hover_height_m
+        rise, lift_first = self.cfg.lift_height_m - self.cfg.hover_height_m, None
+        if self.release is None:
+            self._goal = ctx.pose.closest(ctx.T_base_goal, T_obj[:3, :3]).T
+            self.T_obj_final = self._goal.copy()
+            self.T_obj_final[2, 3] += self.cfg.hover_height_m
+        else:
+            problem = self.release.anchor_problem(ctx.T_base_goal)
+            if problem is not None:
+                return problem
+            self._goal = self.release.goal_for(ctx.T_base_goal, T_obj, ctx.pose)
+            try:
+                self.T_obj_final = self.release.transport_object_target(self._goal, self.cfg.hover_height_m)
+            except ValueError as error:
+                return f"no transport target: {error}"
+            if self.release.arrival == "offset":
+                rise, lift_first = self.cfg.carry_extra_m, self.cfg.lift_height_m
         T_tcp_final = self.T_obj_final @ np.linalg.inv(self.T_tcp_obj)
-        self.waypoints = waypoints(T_tcp, T_tcp_final, self.cfg.lift_height_m - self.cfg.hover_height_m)
+        self.waypoints = waypoints(T_tcp, T_tcp_final, rise, lift_first)
         self.index, self.T_cmd, self._started_at = 0, T_tcp.copy(), ctx.now
         self._recent.clear()
         self.streak.reset()

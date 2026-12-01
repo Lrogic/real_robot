@@ -11,7 +11,9 @@ options:
   # grasp: options/grasp/jenga/config.yaml
   grasp: options/grasp/tape/config.yaml
   transport: options/transport/config.yaml
-  release: options/release/config.yaml
+  # The release config is per object as well (options/release/<object>/config.yaml).
+  release: options/release/tape/config.yaml
+  # release: options/release/jenga/config.yaml
 
 release_goal:
   # The release goal demonstrated with --pick-goal (the block's clicked pose), in the run folder;
