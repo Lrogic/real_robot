@@ -100,15 +100,46 @@ def test_running_sends():
     assert c.tick(ctl.Gate(trust=Trust.UNVERIFIED_OK, in_workspace=True, **FRESH)).send
 
 
-def test_untrusted_latches_until_ready_key():
+def test_untrusted_resumes_on_trust():
     c = _running()
     d = c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH))
-    assert not d.send and c.state == ctl.HOLD_TRACKING
-    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert not d.send and c.state == ctl.HOLD_TRACKING and d.reason == ctl.UNTRUSTED_REASON
+    assert not c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH)).send
     assert c.state == ctl.HOLD_TRACKING
-    assert c.press_go(True, Trust.UNTRUSTED) is not None
-    assert c.press_go(True, Trust.VERIFIED) is None
+    # The first tick with a trusted pose (a SAM match) resumes and sends, without the ready key.
     assert c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert c.state == ctl.RUNNING
+    assert c.events[-1] == {"event": "control", "from": ctl.HOLD_TRACKING, "to": ctl.RUNNING,
+                            "reason": "object pose trusted again"}
+
+
+def test_untrusted_resume_still_gates_the_tick():
+    # Trusted again, but this tick's target is outside the workspace: that hold latches.
+    c = _running()
+    c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH))
+    d = c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=False, **FRESH))
+    assert not d.send and c.state == ctl.HOLD_TRACKING and "workspace" in d.reason
+    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    # Trusted again, but the frame is stale: hold_stale, which resumes on its own.
+    c = _running()
+    c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH))
+    d = c.tick(ctl.Gate(trust=Trust.VERIFIED, frame_age_s=0.05, in_workspace=True))
+    assert not d.send and c.state == ctl.HOLD_STALE
+    assert c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+
+
+def test_untrusted_resume_in_step_mode_waits_for_a_step():
+    c = _running("step")
+    c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH))
+    d = c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH))
+    assert not d.send and c.state == ctl.RUNNING and "step mode" in d.reason
+
+
+def test_ready_key_resumes_untrusted_hold_once_trusted():
+    c = _running()
+    c.tick(ctl.Gate(trust=Trust.UNTRUSTED, in_workspace=True, **FRESH))
+    assert c.press_go(True, Trust.UNTRUSTED) is not None
+    assert c.press_go(True, Trust.VERIFIED) is None and c.state == ctl.RUNNING
 
 
 def test_stale_frames_resume_on_their_own():
@@ -126,12 +157,19 @@ def test_stale_frames_resume_on_their_own():
 def test_workspace_and_missing_action_latch(gate):
     c = _running()
     assert not c.tick(gate).send and c.state == ctl.HOLD_TRACKING
+    # Not an untrusted-pose hold: a fine tick does not resume it, only the ready key does.
+    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert c.state == ctl.HOLD_TRACKING
+    assert c.press_go(True, Trust.VERIFIED) is None
+    assert c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
 
 
 def test_driver_error_latches():
     c = _running()
     c.report_send_error("no IK solution")
     assert c.state == ctl.HOLD_TRACKING and "no IK" in c.hold_reason
+    assert not c.tick(ctl.Gate(trust=Trust.VERIFIED, in_workspace=True, **FRESH)).send
+    assert c.state == ctl.HOLD_TRACKING
 
 
 def test_shadow_never_sends():

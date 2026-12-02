@@ -120,6 +120,6 @@ safety:
   # 2026-11-27: -0.020 for the flat-block policy, whose commanded goal reaches about 5 mm into the
   # table in sim (median low point -12.9 mm, worst -18 mm; the TCP itself stops at the table). This
   # lets the goal press the fingertips into the table; was -0.003.
-  workspace_min: [0.10, -0.35, -0.020]
+  workspace_min: [0.10, -0.35, -0.040]
   workspace_max: [0.60, 0.35, 0.45]
   

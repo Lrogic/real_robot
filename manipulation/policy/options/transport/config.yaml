@@ -16,7 +16,7 @@
 # 0.06 was too high for a jenga tower goal at about (0.34, -0.13): carrying the block across with
 # the tool pointing down, joint_3 reaches its soft limit and the TCP sinks about 2 cm below the
 # carrying height, so the across waypoint is never reached (jenga_test3).
-lift_height_m: 0.06
+lift_height_m: 0.04
 hover_height_m: 0.02
 carry_extra_m: 0.0
 # Limits on the commanded TCP motion per second (one policy step moves at most this / control_hz).

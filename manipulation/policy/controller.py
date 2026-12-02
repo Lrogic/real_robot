@@ -9,8 +9,10 @@ the arm calls each transition asks for.
                    nothing is sent, so the arm holds the last goal
   hold_stale       frame too old at the tick; resumes on its own
   hold_tracking    object pose untrusted (any SAM verdict other than a match, re-registration),
-                   no observation or action, target outside the workspace, or a driver error;
-                   resumes on the ready key once the pose is trusted again
+                   no observation or action, target outside the workspace, or a driver error.
+                   A hold for an untrusted pose resumes on its own at the first tick whose pose
+                   is trusted again (a SAM match); the other holds resume on the ready key, and
+                   only with a trusted pose
   holding          the sequence ended (finish(): last option succeeded, or one failed) or the
                    episode key while commanding: stopped at the measured pose; the episode key
                    moves to the ready pose again
@@ -32,6 +34,8 @@ HOLD_STALE, HOLD_TRACKING, HOLDING, KILLED = "hold_stale", "hold_tracking", "hol
 AWAIT_NEXT = "await_next"
 CONTROL_STATES = (RUNNING, HOLD_STALE, HOLD_TRACKING)
 EPISODE_STATES = (MOVING, AWAIT_GO, AWAIT_NEXT, *CONTROL_STATES)
+
+UNTRUSTED_REASON = "object pose untrusted (SAM)"
 
 # press_episode() results
 DO_READY, DO_ARM, DO_STOP, DO_NOTHING = "ready", "arm", "stop", "nothing"
@@ -164,7 +168,12 @@ class Controller:
         if self.state not in CONTROL_STATES:
             return Decision(False, None)
         if self.state == HOLD_TRACKING:
-            return Decision(False, self.hold_reason)
+            if self.hold_reason != UNTRUSTED_REASON or gate.trust is Trust.UNTRUSTED:
+                return Decision(False, self.hold_reason)
+            # Held only for an untrusted pose, and a SAM match has restored trust: resume, and
+            # gate this tick like any running one.
+            self.step_pending = False
+            self._set(RUNNING, "object pose trusted again")
         reason = self._latched_reason(gate)
         if reason is not None:
             self._set(HOLD_TRACKING, reason)
@@ -191,7 +200,7 @@ class Controller:
 
     def _latched_reason(self, gate: Gate) -> Optional[str]:
         if gate.trust is Trust.UNTRUSTED:
-            return "object pose untrusted (SAM)"
+            return UNTRUSTED_REASON
         if gate.action_error is not None:
             return gate.action_error
         if gate.in_workspace is False:

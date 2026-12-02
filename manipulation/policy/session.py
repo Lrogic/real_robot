@@ -26,7 +26,8 @@ In the tracking window:
     Enter    --pick-goal: the block is back at its start after the goal was clicked
     s        move to the ready pose and arm the sequence (shadow: arm it in place);
              while commanding: stop at the current pose and end the sequence
-    r        start sending commands; after a tracking hold, resume once the pose is trusted;
+    r        start sending commands; after a tracking hold for any reason other than an
+             untrusted pose (that one resumes on its own at a SAM match), resume once trusted;
              --sequence-safe: start the next option after one succeeded
     n        step mode: send one policy step
     k        KILL: arm and gripper to gravity compensation until restart
