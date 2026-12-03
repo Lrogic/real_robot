@@ -99,7 +99,13 @@ def run_track(args, run, camera) -> int:
                             from .sim_mirror import SimMirror
                             mirror = SimMirror(session, objects, [t.color for t in tracker.objects],
                                                camera.T_base_camera, stream.K, args.width, args.height)
-                        track_live(args, tracker, stream, hooks=session, recovery=recovery, mirror=mirror)
+                        monitor = None
+                        if args.sim_monitor:
+                            from manipulation.sim_monitor.client import start_for_session
+                            monitor = start_for_session(session, args.save_path, args.sim_monitor_config,
+                                                        args.sim_monitor_hz)
+                        track_live(args, tracker, stream, hooks=session, recovery=recovery, mirror=mirror,
+                                   monitor=monitor)
                 else:
                     track_live(args, tracker, stream, recovery=recovery)
         finally:

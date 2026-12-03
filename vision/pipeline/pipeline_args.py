@@ -126,6 +126,14 @@ def pipeline_parser(description: str) -> argparse.ArgumentParser:
     manip.add_argument("--sim-mirror", action="store_true",
                        help="With --manipulation grasp | sequence: show (and with --save-video, save) a MuJoCo replay of "
                             "the measured joints and tracked poses beside the camera view, from the camera's viewpoint")
+    manip.add_argument("--sim-monitor", action="store_true",
+                       help="With --manipulation grasp | sequence: run the sim monitor (manipulation/sim_monitor), a separate "
+                            "process that syncs CPU sims of the grasp env to the latest tick and predicts the grasp's "
+                            "success; shown under the policy strip and logged to save-path/sim_monitor.jsonl")
+    manip.add_argument("--sim-monitor-config", type=Path, default=None,
+                       help="Sim monitor config (default: manipulation/sim_monitor/config.yaml)")
+    manip.add_argument("--sim-monitor-hz", type=float, default=None,
+                       help="Sim monitor syncs per second (overrides the config's rate_hz)")
     return parser
 
 
@@ -163,6 +171,12 @@ def parse_pipeline_args(parser: argparse.ArgumentParser, argv=None) -> argparse.
         parser.error("--manipulation-logging requires --manipulation grasp or sequence")
     if args.sim_mirror and not policy:
         parser.error("--sim-mirror requires --manipulation grasp or sequence")
+    if (args.sim_monitor_config is not None or args.sim_monitor_hz is not None) and not args.sim_monitor:
+        parser.error("--sim-monitor-config and --sim-monitor-hz require --sim-monitor")
+    if args.sim_monitor and not policy:
+        parser.error("--sim-monitor requires --manipulation grasp or sequence")
+    if args.sim_monitor_hz is not None and args.sim_monitor_hz <= 0:
+        parser.error("--sim-monitor-hz must be > 0")
     if args.policy_control and not policy:
         parser.error("--policy-control requires --manipulation grasp or sequence")
     for flag, name in ((args.sequence_safe, "--sequence-safe"), (args.pick_goal, "--pick-goal")):

@@ -128,6 +128,21 @@ def _snapshot_policy(args, out: Path, sources: dict) -> None:
                                                  "option_configs": described}, indent=2) + "\n")
 
 
+def _snapshot_sim_monitor(args, out: Path, sources: dict) -> None:
+    """The sim monitor config and the export's meta.json it will load."""
+    from manipulation.policy.config import ArmConfig
+    from manipulation.policy.options.grasp.config import GraspConfig
+    from manipulation.sim_monitor.config import SimMonitorConfig, model_dir
+
+    cfg = SimMonitorConfig.load(args.sim_monitor_config, rate_hz=args.sim_monitor_hz)
+    sources["sim_monitor_config"] = _copy(cfg.path, out / "config.yaml")
+    (out / "resolved.json").write_text(json.dumps(cfg.describe(), indent=2) + "\n")
+    grasp = GraspConfig.load(ArmConfig.load(args.manipulation_config))
+    meta = model_dir(cfg, grasp.object_name) / "meta.json"
+    if meta.is_file():
+        sources["sim_monitor_export"] = _copy(meta, out / "export_meta.json")
+
+
 def _snapshot_basic(args, out: Path, sources: dict) -> None:
     from manipulation.basic_manipulation.grasp_goals import DEFAULT_CONFIG
 
@@ -152,6 +167,8 @@ def snapshot_run_configs(args, stage: str, argv, now: Optional[datetime] = None)
                                     out / "recovery" / "recovery.yaml")
     if args.manipulation in ("grasp", "sequence"):
         _snapshot_policy(args, out / "manipulation", sources)
+        if getattr(args, "sim_monitor", False):
+            _snapshot_sim_monitor(args, out / "sim_monitor", sources)
     elif args.manipulation == "basic":
         _snapshot_basic(args, out / "manipulation", sources)
 

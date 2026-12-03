@@ -1,0 +1,40 @@
+# Sim monitor (vision/run.sh --sim-monitor): a separate process that syncs CPU MuJoCo copies of the
+# grasp training env to the latest real tick, rolls the grasp policy out in each, and reports the
+# fraction that succeed. Display and logging only; it never commands the arm.
+# Relative paths resolve against this file's directory.
+
+# Syncs per second. Each sync takes the latest tick and starts as soon as the previous one is done
+# and 1 / rate_hz has passed since it started. vision/run.sh --sim-monitor-hz overrides it.
+rate_hz: 5.0
+
+# Sim instances per sync, and the worker processes that run them (one rollout each when equal).
+instances: 10
+workers: 10
+
+# Each instance's object pose: the tracked pose moved by a uniform +- xy_jitter_m in base x and y.
+xy_jitter_m: 0.003
+
+# A rollout stops at the grasp option's success (lift_threshold for success_ticks control steps)
+# or after horizon_s of sim time (or at the end of the episode), which counts as a failure.
+horizon_s: 4.0
+
+# Raise an object tracked partly inside the table straight up until it no longer overlaps it, so
+# the contact solver does not throw it.
+table_fix: true
+
+# Domain randomization of each instance at every sync: the training ranges of the grasp task
+# (actuator kp, damping, joint friction, gripper-object and table-object pair friction) scaled by
+# this difficulty as in training (0: nominal model, 1: full ranges).
+dr_difficulty: 1.0
+
+# Ticks with the object in the hand are skipped (the CPU sim cannot rebuild a grasp yet): held
+# from the first tick whose last sent gripper command is closed with both fingers within
+# finger_distance_m of the tracked object (arm at the measured joints and gripper width) until the
+# gripper is commanded open again or the option or episode changes.
+held:
+  finger_distance_m: 0.012
+
+# Exported scene models (python -m manipulation.sim_monitor.export_model, env wxai_mjlab):
+# <models_dir>/<object>/scene.mjb and meta.json. Git-ignored; re-export after changing the grasp
+# checkpoint (the worker refuses a model exported for another checkpoint).
+models_dir: models

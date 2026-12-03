@@ -79,6 +79,10 @@ cd /home/luka/research && /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_r
 #   test likewise for options/release/config.yaml's release. test_options.py covers the goal, transport, the sequence, and the
 #   jenga and tape releases (options/release/{jenga,tape}/config.yaml).
 
+# sim monitor: the CPU sim and randomization against the Warp env (CUDA), and the tracker, rollouts and worker
+# process on vision/foundationpose_runs/robust_grasp_tape_move_during. Needs the export (below); each test skips otherwise.
+cd /home/luka/research && /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/sim_monitor/tests
+
 # vision: unittest, since the vision env has no pytest. Run from vision/.
 cd vision && /opt/conda-envs/vision/bin/python -m unittest tests.test_recovery tests.test_tracking_loop -v
 #   GPU + FoundationPose checks on a saved run folder: python -m tests.gpu_checks.check_recovery --save-path RUN
@@ -119,6 +123,21 @@ Episodes count sent steps. Normally the next option starts on its own; with `--s
   - `sim`: `ik_arm.py` re-solves the training IK from the measured joints at `sim_ik.inner_hz` and sends joint positions. With `sim_ik.interpolate_goal` the solves aim at a subgoal that moves from the step's start TCP to its goal over one policy step.
 
 The object pose in the base frame is `T_base_camera @ center_pose @ to_origin`.
+
+### Sim monitor (`manipulation/sim_monitor`, `--sim-monitor`)
+
+A separate process predicts whether the grasp will succeed from the arm's current state. It displays and logs; it never commands the arm.
+- **The real loop's side, `client.py`:** receives every policy tick through `PolicySession.tick_listeners` and writes it to the worker over a pipe. Before FoundationPose each iteration, it takes the worker's new results. It draws the newest in a strip under the policy's and logs each one to `<save-path>/sim_monitor.jsonl`, plus a `sim_monitor` event in `policy_log.jsonl`.
+- **The worker, `worker.py`:** a child process running the same Python. At `rate_hz` (`config.yaml`, default 1, `--sim-monitor-hz`) it syncs `instances` CPU MuJoCo copies of the grasp env to the newest tick. Each copy gets:
+  - one draw of the training randomization;
+  - the tracked object pose shifted by a random ±`xy_jitter_m` in x and y;
+  - the object raised out of the table if it overlaps it.
+
+  It then rolls the grasp policy out in each on a fork pool of `workers` processes, up to `horizon_s`, and sends back the fraction that pass the grasp option's success rule.
+- **Skipped ticks:** those outside the grasp option, and those where the object is held. Held means the gripper was last commanded closed and both fingers are within `held.finger_distance_m` of the tracked object; it lasts until the gripper is commanded open. The CPU sim cannot rebuild a grasp.
+- **Plain mujoco and numpy, so the worker runs in the `vision` env:** `sim.py` (the training control loop, including mjlab's one-substep-old IK kinematics), `dr.py` (the randomization) and `rollout.py` (sync and rollout).
+- **The model:** comes from `python -m manipulation.sim_monitor.export_model` (env `wxai_mjlab`, from `real_robot/`). It writes `models/<object>/scene.mjb` and `meta.json` (git-ignored) for the configured grasp option. Re-export after changing its checkpoint or task; the worker refuses a mismatch.
+- **Testing without the arm:** `python -m manipulation.sim_monitor.replay RUN --episodes N` feeds a saved run's `policy_log.jsonl` through the same client and worker.
 
 ### Sim ↔ real parity (the key invariant)
 

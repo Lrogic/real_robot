@@ -153,6 +153,8 @@ class PolicySession:
         self._frame_gap: Optional[float] = None
         self._last_print_at = time.monotonic()
         self._closed = False
+        # Called with (record, tick_at) after every tick's log line (e.g. the sim monitor's client).
+        self.tick_listeners: List = []
 
     # ----- lifecycle --------------------------------------------------------------------
 
@@ -304,6 +306,8 @@ class PolicySession:
         # Summaries start at the ready key and keep the holds, so stale frames stay in frame_age_s.
         in_summary = option is not None and self.control.state in ctl.CONTROL_STATES
         self.log.tick(record, tick_at, build_s, frame_age, overrun, in_summary, reached_send)
+        for listener in self.tick_listeners:
+            listener(record, tick_at)
         if tick_at - self._last_print_at >= self.stats_every_s:
             print(f"[policy recent] {self.log.stats_line()} | {self._sequence_state()}, trust {trust.value}, "
                   f"control {self.control.state}")

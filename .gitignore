@@ -25,3 +25,6 @@ sim2real/experiments/gripper_force/videos/
 
 # Release start-state datasets (scripts/generate_release_starts.py); regenerate, do not commit.
 sim/mujoco/data/release_starts/
+
+# Sim monitor scene exports (python -m manipulation.sim_monitor.export_model); regenerate, do not commit.
+manipulation/sim_monitor/models/

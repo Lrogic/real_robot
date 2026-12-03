@@ -4,7 +4,9 @@ track_live reads the newest RealSense frameset, tracks every object, draws the w
 reports timing; hooks (--manipulation) and recovery (--recovery) plug into each iteration:
 FoundationPose, hooks.before_recovery (optional), recovery.after_fp, hooks.after_recovery.
 With --sim-mirror, mirror (sim_mirror.SimMirror) replays each FoundationPose update in MuJoCo,
-drawn to the right of the camera view.
+drawn to the right of the camera view. With --sim-monitor, monitor (manipulation/sim_monitor
+client) takes the sim monitor process's new results at the start of each iteration, before
+FoundationPose, and draws the newest in a strip under the policy's.
 """
 
 import time
@@ -121,7 +123,7 @@ def show_now(vis) -> int:
     return cv2.waitKey(1) & 0xFF
 
 
-def track_live(args, tracker, stream, hooks=None, recovery=None, mirror=None):
+def track_live(args, tracker, stream, hooks=None, recovery=None, mirror=None, monitor=None):
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     if hooks is not None:
         cv2.setMouseCallback(WINDOW, hooks.on_mouse)
@@ -147,6 +149,8 @@ def track_live(args, tracker, stream, hooks=None, recovery=None, mirror=None):
     try:
         while deadline is None or time.monotonic() < deadline:
             loop_started = time.perf_counter()
+            if monitor is not None:  # the sim monitor's new results, before FoundationPose
+                monitor.poll()
             rgb, depth, timing = stream.read()
             frame = LiveFrame(rgb, depth, stream.K, timing.frame_number,
                               timing.camera_timestamp_ms, time.monotonic())
@@ -169,6 +173,8 @@ def track_live(args, tracker, stream, hooks=None, recovery=None, mirror=None):
                 vis = np.hstack([vis, _fit_frame(sim_vis, vis.shape[0], sim_vis.shape[1])])
             if hooks is not None and hasattr(hooks, "draw_strip"):
                 vis = np.vstack([vis, hooks.draw_strip(vis.shape[1])])
+            if monitor is not None:
+                vis = np.vstack([vis, monitor.draw_strip(vis.shape[1])])
             display_frame = cv2.cvtColor(vis, cv2.COLOR_RGB2BGR)
             cv2.imshow(WINDOW, display_frame)
             if video_frames is not None:
@@ -198,6 +204,8 @@ def track_live(args, tracker, stream, hooks=None, recovery=None, mirror=None):
     finally:
         if hooks is not None:
             hooks.close()
+        if monitor is not None:
+            monitor.close()
         if mirror is not None:
             mirror.close()
         elapsed_seconds = time.monotonic() - started_at
