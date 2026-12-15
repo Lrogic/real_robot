@@ -31,3 +31,19 @@ success:
   # from the roll's centre (retreat_mode distance); clear_distance_m only applies to retreat_mode
   # height.
   success_ticks: 5
+
+reset:
+  # The ready move after the sequence stops (the episode key from holding) goes in stages, so the
+  # arm does not sweep through the roll and the box (ready_path.py): the TCP straight up lift_m,
+  # then joint_0 alone to the ready pose's, then the rest. A plain ready move from the release pose
+  # passes 2 to 4 cm from the roll's centre (tape_release5 knocked it off the ruler); this path
+  # keeps 15 to 20 cm in the tape runs' release poses. Leave the section out for the plain move.
+  lift_m: 0.08
+  turn_base_first: true
+  # The lift and turn take their largest joint change at this speed (at least min_move_time_s);
+  # the last stage takes control.ready_move_time_s. A stage ends when every joint is within
+  # arrive_tolerance_rad of it, or stage_timeout_s after its move time.
+  joint_speed_rad_s: 0.4
+  min_move_time_s: 1.0
+  arrive_tolerance_rad: 0.03
+  stage_timeout_s: 2.0

@@ -64,7 +64,9 @@ class PolicyArm(RobotStateReader):
         with self.lock:
             return super().read()
 
-    def move_to_ready(self, joints, gripper: float, move_time_s: float) -> None:
+    def move_to_ready(self, joints, gripper: Optional[float], move_time_s: float) -> None:
+        """Joint move in position mode; gripper None keeps the gripper's target (a staged ready move's
+        intermediate stages, ready_path.py) once it has one."""
         import trossen_arm
 
         with self.lock:
@@ -73,8 +75,11 @@ class PolicyArm(RobotStateReader):
             self.driver.set_gripper_mode(trossen_arm.Mode.position)
             self.position_mode = True
             self.driver.set_arm_positions([float(q) for q in joints], move_time_s, False)
-            self.driver.set_gripper_position(self._gripper_goal(gripper), move_time_s, False)
-            self.gripper_target = float(gripper)
+            if gripper is None and self.gripper_target is None:
+                gripper = float(self.driver.get_gripper_position())
+            if gripper is not None:
+                self.driver.set_gripper_position(self._gripper_goal(gripper), move_time_s, False)
+                self.gripper_target = float(gripper)
 
     def hold_at(self, joints, goal_time_s: float) -> None:
         """Stop at the given (measured) arm joints; a no-op before the ready move."""
@@ -165,9 +170,11 @@ class DryRunPolicyArm:
     def read(self) -> None:
         return None
 
-    def move_to_ready(self, _joints, gripper: float, _move_time_s: float) -> None:
+    def move_to_ready(self, _joints, gripper: Optional[float], _move_time_s: float) -> None:
         if not self.killed:
-            self.position_mode, self.gripper_target = True, float(gripper)
+            self.position_mode = True
+            if gripper is not None:
+                self.gripper_target = float(gripper)
 
     def hold_at(self, _joints, _goal_time_s: float) -> None:
         pass

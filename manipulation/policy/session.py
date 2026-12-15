@@ -24,7 +24,8 @@ latter the goal is composed on the robot model's TCP at the measured joints, as 
 In the tracking window:
     click    with --pick-goal, before the sequence is armed: the block, placed at the release goal
     Enter    --pick-goal: the block is back at its start after the goal was clicked
-    s        move to the ready pose and arm the sequence (shadow: arm it in place);
+    s        move to the ready pose and arm the sequence (shadow: arm it in place); after a
+             stopped sequence, in stages if the release config has a reset section (ready_path.py);
              while commanding: stop at the current pose and end the sequence
     r        start sending commands; after a tracking hold for any reason other than an
              untrusted pose (that one resumes on its own at a SAM match), resume once trusted;
@@ -64,6 +65,7 @@ from .options.grasp.config import GraspConfig
 from .options.grasp.option import GraspOption
 from .options.sequence import ACTIVE, IDLE, PENDING, OptionSequence
 from .policy_log import LOG_FILE, PolicyLog, format_summary
+from .ready_path import StagedReadyMove, StageSendError
 from .robot_state import resolve_robot_identity
 from .trust import Trust, TrustTracker
 
@@ -76,7 +78,7 @@ AXIS_COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
 STRIP_LINE = 18
 PRINTED_EVENTS = {"episode_armed", "episode_start", "episode_end", "episode_cancelled", "option_start",
                   "option_end", "reregistration", "recovery_disabled", "robot_error", "tracking_resumed",
-                  "control", "command_error", "kill"}
+                  "control", "command_error", "kill", "ready_path"}
 MODES = ("grasp", "sequence")
 
 
@@ -146,6 +148,14 @@ class PolicySession:
         self._robot = None
         self._decision: Optional[ctl.Decision] = None
         self._ready_error = None
+        # The release config's reset section: the ready move from a stopped sequence goes in stages
+        # (ready_path.py), planned on an IK of its own (the IK loop's is not touched).
+        reset = next((o.cfg.reset for o in sequence.options if o.name == "release"), None)
+        self._ready_move: Optional[StagedReadyMove] = None
+        if reset is not None:
+            k = cfg.sim_ik
+            self._ready_move = StagedReadyMove(reset, DifferentialIK(k.model, k.site, k.params, cfg.ready_joint_pos),
+                                               cfg.ready_joint_pos, cfg.ready_gripper, cfg.control.ready_move_time_s)
         self._last_robot_error: Optional[str] = None
         self._robot_errors = 0
         self._last_update_at: Optional[float] = None
@@ -469,9 +479,14 @@ class PolicySession:
         if self.control.state in (ctl.GRAVITY, ctl.HOLDING) and self.goal is not None and not self.goal.ready:
             self.message = f"set the release goal first: {self.goal.message}"
             return
+        from_holding = self.control.state == ctl.HOLDING
         do = self.control.press_episode()
+        if self._ready_move is not None:
+            self._ready_move.cancel()
         if do == ctl.DO_READY:
             self._end_sequence("ready move")
+            if from_holding and self._ready_move is not None and not self.arm.dry_run and self._start_staged_ready():
+                return
             try:
                 self.arm.move_to_ready(self.cfg.ready_joint_pos, self.cfg.ready_gripper,
                                        self.cfg.control.ready_move_time_s)
@@ -494,9 +509,40 @@ class PolicySession:
         self._last_target = None
         self._emit(self.sequence.arm())
 
+    def _start_staged_ready(self) -> bool:
+        """Plan the staged ready move from the measured joints and send its first stage; False (the
+        plain move) if the joints cannot be read."""
+        try:
+            robot = self.arm.read()
+        except Exception as error:
+            print(f"[policy] staged ready move skipped (no robot state: {error!r})")
+            return False
+        if robot is None:
+            return False
+        self._emit(self._ready_move.plan(robot.arm_q))
+        self._ready_move_call(lambda: self._ready_move.send(self.arm))
+        return True
+
+    def _ready_move_call(self, call) -> bool:
+        """A StagedReadyMove call: shows a newly sent stage, and kills the arm when a send fails.
+        Returns the call's result (True after a failure: nothing more to do this tick)."""
+        try:
+            result = call()
+        except StageSendError as error:
+            self._emit({"event": "command_error", "error": repr(error.error), "during": f"ready move ({error.stage})"})
+            self._kill(str(error))
+            return True
+        self.message = self._ready_move.take_message() or self.message
+        return result
+
     def _check_ready(self, robot) -> None:
         if self.control.state != ctl.MOVING:
             self._ready_error = None
+            if self._ready_move is not None:
+                self._ready_move.cancel()
+            return
+        if self._ready_move is not None and self._ready_move_call(
+                lambda: self._ready_move.advance(self.arm, None if robot is None else robot.arm_q)):
             return
         if self.arm.dry_run:
             reached = True

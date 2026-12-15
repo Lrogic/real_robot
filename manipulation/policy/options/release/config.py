@@ -30,6 +30,7 @@ import numpy as np
 
 from ...config import ArmConfig, SkillConfig
 from ...observations import quat_wxyz_to_matrix
+from ...ready_path import ResetPath
 from ...symmetry import GOAL_SYMMETRIES, rot_z
 from ..grasp.config import manipulated_mesh
 from .observations import closest_goal
@@ -63,6 +64,7 @@ class ReleaseConfig(SkillConfig):
     latch_open: bool = False
     retreat_mode: str = "height"
     retreat_distance: float = 0.10
+    reset: Optional[ResetPath] = None       # config.yaml's reset: the staged ready move (ready_path.py)
 
     # ----- the goal ---------------------------------------------------------------------
 
@@ -203,4 +205,5 @@ class ReleaseConfig(SkillConfig):
                    anchor_yaw_deg=float(placement.get("anchor_yaw_deg", 0.0)),
                    anchor_yaw_range_deg=float(placement.get("anchor_yaw_range_deg", 30.0)),
                    latch_open=bool(task.get("release_latch_open", False)),
-                   retreat_mode=retreat_mode, retreat_distance=float(task.get("retreat_distance", 0.10)))
+                   retreat_mode=retreat_mode, retreat_distance=float(task.get("retreat_distance", 0.10)),
+                   reset=ResetPath.from_raw(raw.get("reset"), where))

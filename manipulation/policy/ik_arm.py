@@ -59,7 +59,7 @@ class SimIkPolicyArm(PolicyArm):
 
     # ----- PolicyArm interface ----------------------------------------------------------
 
-    def move_to_ready(self, joints, gripper: float, move_time_s: float) -> None:
+    def move_to_ready(self, joints, gripper: Optional[float], move_time_s: float) -> None:
         self._stop_loop()
         super().move_to_ready(joints, gripper, move_time_s)
 
