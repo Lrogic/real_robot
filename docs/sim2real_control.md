@@ -443,9 +443,10 @@ Things to know when changing the control rate to 10 Hz:
 
 ## The task file
 
-`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` is the only task file. It lists every option, and
-as written it is the original policy's task. Every other configuration is this file with a
-few values changed. A training run saves the task it used as `params/task.json` in its run
+`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` is the default task file. As written it is the
+original policy's task. Every other configuration, including the other task files checked in under
+`configs/grasp/tasks/<object>/`, is this file with a few values changed, and every task file writes
+out every option. A training run saves the task it used as `params/task.json` in its run
 folder (runs from 2026-11-10 16:22 on).
 
 To deploy a checkpoint on the real arm, `manipulation/policy/jenga/config.yaml` needs the

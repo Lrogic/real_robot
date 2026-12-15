@@ -489,21 +489,29 @@ def test_bad_penalty_weights_rejected(tmp_path, task_dict, key, value):
     load_task_config(_write(tmp_path, task_dict))
 
 
-def test_checked_in_task_lists_every_option():
-  """configs/grasp/tasks/jenga/grasp_wxai.json is the one task file: every option is written out."""
-  from dataclasses import asdict
+GRASP_TASKS = sorted((Path(__file__).resolve().parents[1] / "configs" / "grasp" / "tasks").glob("*/*.json"))
 
+
+def _keys(d: dict, prefix: str = "") -> set[str]:
+  out = set()
+  for k, v in d.items():
+    out |= _keys(v, f"{prefix}{k}.") if isinstance(v, dict) else {prefix + k}
+  return out
+
+
+def test_grasp_tasks_include_the_default():
   from task_files import MASTER_TASK
 
-  def keys(d: dict, prefix: str = "") -> set[str]:
-    out = set()
-    for k, v in d.items():
-      out |= keys(v, f"{prefix}{k}.") if isinstance(v, dict) else {prefix + k}
-    return out
+  assert MASTER_TASK in GRASP_TASKS
 
-  written = json.loads(MASTER_TASK.read_text())
-  assert keys(written) == keys(asdict(load_task_config(MASTER_TASK)))
-  assert sorted(p.name for p in MASTER_TASK.parent.glob("*.json")) == [MASTER_TASK.name]
+
+@pytest.mark.parametrize("task_path", GRASP_TASKS, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_checked_in_tasks_list_every_option(task_path):
+  """Every grasp task file is valid and writes out every option (as every release task does)."""
+  from dataclasses import asdict
+
+  written = json.loads(task_path.read_text())
+  assert _keys(written) == _keys(asdict(load_task_config(task_path)))
 
 
 @pytest.mark.parametrize(
