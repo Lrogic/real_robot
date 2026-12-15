@@ -11,10 +11,12 @@ This repo is sim-to-real work for a Trossen WidowX AI (WXAI) arm. A grasp/lift/h
 The repo lives at `/home/luka/research/real_robot`. Code reaches sibling directories of `/home/luka/research` by relative path:
 
 - `FoundationPose/` is a checkout imported at runtime by `vision/pipeline/foundationpose/multi_object_fp_tracker.py` (`--foundationpose-dir`).
-- `assets/meshes/` holds the object meshes. They are used by the setup stage's `--meshes-dir` and by the jenga scene JSON's `asset_path`.
+- `assets/meshes/` holds the object meshes used by the setup stage's `--meshes-dir`.
 - `trossen_arm/` is the driver source (Python package `trossen_arm`).
 - HF SAM weights load offline from `/bigdata/luka/models/hf`.
 - `sim/mujoco/logs/rsl_rl/` (git-ignored) holds the training runs. `manipulation/policy/options/grasp/<object>/config.yaml` and `options/release/<object>/config.yaml` point at checkpoints there.
+
+The sim's object meshes (`jenga`, `tape_adjusted`, `box_ruler`) are copies inside the repo at `real_robot/assets/`, which every scene JSON's `asset_path` points at, so `sim/mujoco` trains from a plain clone (for example on a cluster).
 
 ## Conda environments
 
