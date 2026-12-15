@@ -61,7 +61,9 @@ def test_config_matches_embodiment(arm, cfg, ik):
                  "posture_weight"):
         assert getattr(p, name) == getattr(emb.ik, name), name
     assert p.soft_joint_pos_limit_factor == emb.soft_joint_pos_limit_factor
-    assert cfg.sim_dt == 0.002 and cfg.control_hz == 20.0
+    # The IK runs once per physics step; the policy's control rate is checked against the checkpoint
+    # by actor.check_run and test_interpolated_substeps_match_mjlab_action.
+    assert cfg.sim_dt == 0.002
 
     # The configured model has the training model's kinematics and ranges.
     training = DifferentialIK(emb.xml_path, emb.tcp_site, p, arm.ready_joint_pos)

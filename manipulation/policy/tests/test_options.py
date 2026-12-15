@@ -160,9 +160,18 @@ def test_transport_fails_when_the_block_slips(arm):
     goal = obs.make_T(np.eye(3), [0.30, 0.10, 0.075])
     T_obj = T_tcp @ obs.make_T(np.eye(3), [0.0, 0.0, 0.01])
     option = _transport(arm)
+    limit = option.cfg.max_slip_m
+
+    def drop(by):
+        T = T_obj.copy()
+        T[2, 3] -= by
+        return T
+
+    # Within the configured slip limit the transport goes on; beyond it, it fails.
     assert option.start(_ctx(pose, T_obj, T_tcp, goal=goal)) is None
-    dropped = T_obj.copy()
-    dropped[2, 3] -= 0.05
+    assert option.tick(_ctx(pose, drop(0.5 * limit), T_tcp, goal=goal)).status == RUNNING
+    option.start(_ctx(pose, T_obj, T_tcp, goal=goal))
+    dropped = drop(2 * limit)
     step = option.tick(_ctx(pose, dropped, T_tcp, goal=goal))
     assert step.status == FAILURE and "moved" in step.reason
     # An untrusted pose is not taken as a slip.

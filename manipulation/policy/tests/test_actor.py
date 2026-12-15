@@ -64,10 +64,12 @@ def test_run_matches_config(cfg, run):
 
 
 @pytest.mark.parametrize("edit, fragment", [
-    (lambda env, agent: env["actions"]["arm"].__setitem__("delta_pos_scale", 0.02), "delta_pos_scale"),
+    # The numeric edits are relative to the run's own values, so each is a mismatch for any checkpoint.
+    (lambda env, agent: env["actions"]["arm"].__setitem__("delta_pos_scale", 2 * env["actions"]["arm"]["delta_pos_scale"]),
+     "delta_pos_scale"),
     (lambda env, agent: env["actions"]["gripper"].__setitem__("mode", "delta"), "gripper action mode"),
     (lambda env, agent: env["observations"]["actor"]["terms"].pop("qvel"), "observation terms"),
-    (lambda env, agent: env.__setitem__("decimation", 10), "control step"),
+    (lambda env, agent: env.__setitem__("decimation", 2 * env["decimation"]), "control step"),
     (lambda env, agent: agent["actor"].__setitem__("activation", "tanh"), "activation"),
 ])
 def test_run_mismatch_is_rejected(cfg, run, edit, fragment):
