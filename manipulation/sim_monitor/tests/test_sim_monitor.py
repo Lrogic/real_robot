@@ -44,8 +44,10 @@ def _warp_env(mm, num_envs: int, difficulty: float):
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     from mjlab.envs import ManagerBasedRlEnv
-    from mjlab.tasks.registry import load_env_cfg
-    from tabletop_sim.tasks.grasp import register_play_task
+    from tabletop_sim.scene import load_task_config
+    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
+
+    from manipulation.sim_monitor.export_model import load_scene
 
     task = json.loads((mm.dir / "task_export.json").read_text())
     task["curriculum"].update(enabled=True, initial_difficulty=difficulty, max_difficulty=max(difficulty, 1e-6))
@@ -53,8 +55,7 @@ def _warp_env(mm, num_envs: int, difficulty: float):
         task["domain_randomization"]["object_pose_noise"][key]["enabled"] = False
     path = mm.dir / f"task_test_d{difficulty:g}.json"
     path.write_text(json.dumps(task))
-    cfg = load_env_cfg(register_play_task(str(mm.dir / "scene_export.json"), str(path)), play=True)
-    cfg.scene.num_envs = num_envs
+    cfg = make_grasp_env_cfg_from_configs(load_scene(mm.grasp), load_task_config(path), None, num_envs)
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
     env.reset()
     return env

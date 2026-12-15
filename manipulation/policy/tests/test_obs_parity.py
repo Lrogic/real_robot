@@ -58,7 +58,9 @@ def test_config_matches_embodiment(arm, cfg):
 
 def test_actor_observation_parity(cfg, tmp_path):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.tasks.grasp.env_cfg import PERCEPTION_NAME, make_grasp_env_cfg
+    from tabletop_sim.scene import load_task_config
+    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.tasks.grasp.env_cfg import PERCEPTION_NAME, make_grasp_env_cfg_from_configs
     from tabletop_sim.tasks.grasp.mdp import task_state
 
     task = json.loads(cfg.task_path.read_text())
@@ -67,7 +69,9 @@ def test_actor_observation_parity(cfg, tmp_path):
     task_path = tmp_path / "task.json"
     task_path.write_text(json.dumps(task))
 
-    env_cfg = make_grasp_env_cfg(cfg.scene_path, task_path, None, NUM_ENVS)
+    # The scene's relative asset paths resolve against the folder of the scene it was trained from.
+    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
+    env_cfg = make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, NUM_ENVS)
     env_cfg.seed = 0
     env = ManagerBasedRlEnv(env_cfg, device=DEVICE)
     try:

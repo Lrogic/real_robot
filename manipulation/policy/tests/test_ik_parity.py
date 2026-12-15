@@ -105,13 +105,18 @@ def test_subgoal_interpolates_from_start_to_goal(arm, cfg, ik):
 
 def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik, tmp_path):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
+    from tabletop_sim.scene import load_task_config
+    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
     task = json.loads(cfg.task_path.read_text())
     task.setdefault("action", {})["ee_goal_interpolation"] = True
     task_path = tmp_path / "task.json"
     task_path.write_text(json.dumps(task))
-    env = ManagerBasedRlEnv(make_grasp_env_cfg(cfg.scene_path, task_path, None, 1), device=DEVICE)
+    # The scene's relative asset paths resolve against the folder of the scene it was trained from.
+    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
+    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1),
+                            device=DEVICE)
     try:
         env.reset()
         term = env.action_manager.get_term("arm")
@@ -147,7 +152,9 @@ def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik, tmp_path):
 
 def test_matches_mjlab_action(arm, cfg, ik, tmp_path):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
+    from tabletop_sim.scene import load_task_config
+    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
     # Every substep solves toward the full goal only with goal interpolation off, which is the
     # case compared here whatever the configured task uses (the interpolated case is
@@ -156,7 +163,10 @@ def test_matches_mjlab_action(arm, cfg, ik, tmp_path):
     task.setdefault("action", {})["ee_goal_interpolation"] = False
     task_path = tmp_path / "task.json"
     task_path.write_text(json.dumps(task))
-    env = ManagerBasedRlEnv(make_grasp_env_cfg(cfg.scene_path, task_path, None, 1), device=DEVICE)
+    # The scene's relative asset paths resolve against the folder of the scene it was trained from.
+    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
+    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1),
+                            device=DEVICE)
     try:
         env.reset()
         term = env.action_manager.get_term("arm")

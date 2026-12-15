@@ -45,14 +45,13 @@ def _ids(t) -> list:
     return [int(i) for i in np.asarray(t.cpu() if hasattr(t, "cpu") else t).reshape(-1)]
 
 
-def _absolute_paths(value, base: Path):
-    """The scene JSON with every relative *_path string resolved against base."""
-    if isinstance(value, dict):
-        return {k: (str((base / v).resolve()) if k.endswith("_path") and isinstance(v, str) and v
-                    and not Path(v).is_absolute() else _absolute_paths(v, base)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_absolute_paths(v, base) for v in value]
-    return value
+def load_scene(grasp: GraspConfig):
+    """The grasp option's scene as the sim's SceneConfig. Its relative asset paths resolve against
+    grasp.scene_dir, the folder of the scene the policy was trained from (the scene itself may be the
+    copy saved in the run's params/)."""
+    from tabletop_sim.scene.config import SceneConfig
+
+    return SceneConfig.from_dict(json.loads(Path(grasp.scene_path).read_text()), base_dir=Path(grasp.scene_dir))
 
 
 def _event_func(env, name):
@@ -64,10 +63,9 @@ def _event_func(env, name):
 
 def export(grasp: GraspConfig, out: Path) -> dict:
     from mjlab.envs import ManagerBasedRlEnv
-    from mjlab.tasks.registry import load_env_cfg
     from tabletop_sim.embodiments import get_embodiment
-    from tabletop_sim.scene import load_scene_config
-    from tabletop_sim.tasks.grasp import register_play_task
+    from tabletop_sim.scene import load_task_config
+    from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
     task = json.loads(Path(grasp.task_path).read_text())
     problems = []
@@ -83,14 +81,9 @@ def export(grasp: GraspConfig, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     task_path = out / "task_export.json"
     task_path.write_text(json.dumps(task, indent=1))
-    # The scene may be the copy saved beside the checkpoint; its relative asset paths resolve
-    # against the original scene folder (grasp.scene_dir), so the export's copy makes them absolute.
-    scene = _absolute_paths(json.loads(Path(grasp.scene_path).read_text()), Path(grasp.scene_dir))
-    scene_path = out / "scene_export.json"
-    scene_path.write_text(json.dumps(scene, indent=1))
-    emb = get_embodiment(load_scene_config(str(scene_path)).robot.embodiment)
-    cfg = load_env_cfg(register_play_task(str(scene_path), str(task_path)), play=True)
-    cfg.scene.num_envs = 1
+    scene = load_scene(grasp)
+    emb = get_embodiment(scene.robot.embodiment)
+    cfg = make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1)
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
     env.reset()
     m = env.sim.mj_model
@@ -137,7 +130,8 @@ def export(grasp: GraspConfig, out: Path) -> dict:
     meta = {
         "created": time.strftime("%Y-%m-%d %H:%M:%S"), "git_commit": git,
         "checkpoint": str(grasp.checkpoint), "checkpoint_sha256": sha256(grasp.checkpoint),
-        "scene": str(grasp.scene_path), "task": str(grasp.task_path), "task_sha256": sha256(grasp.task_path),
+        "scene": str(grasp.scene_path), "scene_dir": str(grasp.scene_dir),
+        "task": str(grasp.task_path), "task_sha256": sha256(grasp.task_path),
         "object_name": name, "object_body": f"{name}/{name}", "table_body": "table/table",
         "finger_bodies": ["robot/carriage_left", "robot/carriage_right"],
         "robot_joints": [f"robot/{n}" for n in robot.joint_names],
