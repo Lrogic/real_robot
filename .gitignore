@@ -28,3 +28,7 @@ sim/mujoco/data/release_starts/
 
 # Sim monitor scene exports (python -m manipulation.sim_monitor.export_model); regenerate, do not commit.
 manipulation/sim_monitor/models/
+
+# Slurm job logs and offline W&B runs
+sbatch/*.out
+sim/mujoco/wandb/
