@@ -27,11 +27,18 @@ def object_dropped(
   finger_outward_axes: AxisPair,
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   """Not grasped, and the object's centre is ``drop_below_goal_m`` below the goal's."""
   pos, _ = common_state.object_pose_w(env, object_cfg)
   low = pos[:, 2] < task_state.goal(env, command_name).goal_pos[:, 2] - drop_below_goal_m
-  grasped = common_state.is_grasped(env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg)
+  grasped = common_state.is_grasped(
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
+  )
   return low & ~grasped
 
 

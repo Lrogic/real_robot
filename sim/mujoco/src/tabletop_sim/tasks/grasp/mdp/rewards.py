@@ -1,7 +1,7 @@
 """Grasp reward terms (unweighted, stateless). Weights, including the
 1/reward_normalization factor and the sign of penalties, are applied through
 ``RewardTermCfg.weight``. Grasp parameters (``sensor_names`` ...
-``max_angle_deg``) are forwarded to the common ``task_state.is_grasped``. The smoothness,
+``max_closure``) are forwarded to the common ``task_state.is_grasped``. The smoothness,
 speed, gripper-switch and contact penalties are in ``tasks/common/mdp/rewards.py``."""
 
 from __future__ import annotations
@@ -37,9 +37,14 @@ def grasp(
   finger_outward_axes: AxisPair,
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   return common_state.is_grasped(
-    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
   ).float()
 
 
@@ -53,9 +58,14 @@ def lift_target(
   finger_outward_axes: AxisPair,
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   grasped = common_state.is_grasped(
-    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
   )
   dist = task_state.object_to_target_dist(env, command_name, object_cfg)
   return grasped.float() * (1.0 - torch.tanh(scale * dist))
@@ -71,11 +81,16 @@ def stable_hold(
   finger_outward_axes: AxisPair,
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   """In [0, 1]: grasped, within ``lift_threshold`` of the target, and still.
   Also the per-step value of the ``mean_hold_score`` metric."""
   grasped = common_state.is_grasped(
-    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
   )
   within_target_tolerance = task_state.is_lifted(env, command_name, object_cfg, lift_threshold)
   lin, ang = common_state.object_speeds(env, object_cfg)

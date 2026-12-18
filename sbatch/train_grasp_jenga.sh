@@ -30,6 +30,7 @@
 NUM_ENVS=${NUM_ENVS:-4096}
 STEPS=${STEPS:-32}             # policy steps per environment per iteration
 ITERATIONS=${ITERATIONS:-1000}
+EXPERIMENT=${EXPERIMENT:-grasp_jenga_10hz_unified}  # folder under logs/rsl_rl
 SAVE_EVERY=100                 # iterations between checkpoints, and between videos
 
 ALLOC=st-sdutta10-1
@@ -52,6 +53,7 @@ mkdir -p "$WARP_CACHE_PATH" "$XDG_CACHE_HOME" "$MPLCONFIGDIR" "$WANDB_CONFIG_DIR
 cd "$REPO/sim/mujoco"
 echo "job $SLURM_JOB_ID on $(hostname), started $(date)"
 echo "branch $(git branch --show-current), commit $(git rev-parse --short HEAD)"
+echo "experiment $EXPERIMENT"
 echo "$NUM_ENVS envs x $STEPS steps, $ITERATIONS iterations"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
@@ -60,7 +62,7 @@ python -u scripts/train.py \
     --scene configs/grasp/scenes/jenga/tabletop_jenga_flat_wxai_friction_grip_base8mm.json \
     --task configs/grasp/tasks/jenga/grasp_jenga_10hz.json \
     --num-envs "$NUM_ENVS" \
-    --agent.experiment-name grasp_jenga_10hz_unified \
+    --agent.experiment-name "$EXPERIMENT" \
     --agent.num-steps-per-env "$STEPS" \
     --agent.max-iterations "$ITERATIONS" \
     --agent.save-interval "$SAVE_EVERY" \

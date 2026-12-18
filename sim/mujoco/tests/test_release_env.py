@@ -54,7 +54,9 @@ def _env(tmp: Path, dataset: Path, num_envs: int = NUM_ENVS, **edits) -> Manager
 
 def _grasp_params(env) -> dict:
   p = env.termination_manager.get_term_cfg("object_dropped").params
-  return {k: p[k] for k in ("sensor_names", "finger_cfg", "finger_outward_axes", "min_force", "max_angle_deg")}
+  keys = ("sensor_names", "finger_cfg", "finger_outward_axes", "min_force", "max_angle_deg",
+          "gripper_cfg", "open_pos", "closed_pos", "max_closure")
+  return {k: p[k] for k in keys}
 
 
 def test_dataset_rows_are_held_and_inside_the_ball(dataset):

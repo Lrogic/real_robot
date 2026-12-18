@@ -53,7 +53,8 @@ class _TaskView:
     self.limit_cfg = env.reward_manager.get_term_cfg("joint_pos_limits").params["asset_cfg"]
     self.grasp_params = {
       k: p[k]
-      for k in ("sensor_names", "finger_cfg", "finger_outward_axes", "min_force", "max_angle_deg")
+      for k in ("sensor_names", "finger_cfg", "finger_outward_axes", "min_force", "max_angle_deg",
+                "gripper_cfg", "open_pos", "closed_pos", "max_closure")
     }
     self.lift_threshold = p["lift_threshold"]
     self.hold_idx = env.reward_manager.active_terms.index("stable_hold")

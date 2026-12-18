@@ -960,6 +960,10 @@ class TaskConfig:
   """Adds ``is_grasped`` to the critic observations (never the actor)."""
   grasp_min_force: float = 0.2
   grasp_max_angle_deg: float = 110.0
+  grasp_max_closure: float = 1.0
+  """A grasp needs the gripper at most this closed, on the scale of the ``gripper_width``
+  observation (closed = 1, open = 0): 0.9375 is a 5 mm gap of the 80 mm opening. 1 turns the
+  test off. The gap must be below the gripped thickness of the smallest size variant."""
   timing: TimingConfig = field(default_factory=TimingConfig)
   action: ActionConfig = field(default_factory=ActionConfig)
   domain_randomization: DomainRandomizationConfig = field(default_factory=DomainRandomizationConfig)
@@ -995,6 +999,8 @@ class TaskConfig:
       raise ConfigError(
         f"task.gripper_speed_threshold must be finite and nonnegative, got {threshold}"
       )
+    if not 0 < self.grasp_max_closure <= 1:
+      raise ConfigError(f"task.grasp_max_closure must be in (0, 1], got {self.grasp_max_closure}")
     for name in (
       "w_gripper_speed",
       "w_joint_pos_limits",

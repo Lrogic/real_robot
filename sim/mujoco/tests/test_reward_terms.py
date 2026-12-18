@@ -15,6 +15,10 @@ GRASP = dict(
   finger_outward_axes=((0, 1, 0), (0, -1, 0)),
   min_force=0.2,
   max_angle_deg=110.0,
+  gripper_cfg=None,
+  open_pos=0.04,
+  closed_pos=0.0,
+  max_closure=1.0,
 )
 HOLD = dict(command_name="grasp", object_cfg=None, lift_threshold=0.01, **GRASP)
 
@@ -107,3 +111,29 @@ def test_joint_speed_penalty_selects_joints_and_threshold():
   torch.testing.assert_close(common_rewards.joint_speed_excess(env, arm, 0.5), torch.tensor([1.5**2 + 0.1**2]))
   assert common_rewards.joint_speed_excess(env, gripper, 0.5) == 0.0
   torch.testing.assert_close(common_rewards.joint_speed_excess(env, gripper, 0.05), torch.tensor([0.01**2]))
+
+
+def test_is_grasped_rejects_top_press_and_closed_gripper(monkeypatch):
+  # Force on each finger (world frame, finger frames aligned with it): a squeeze from the sides,
+  # the same squeeze with the gripper nearly closed, and a press straight down on the object.
+  squeeze, press = [[0.0, 5.0, 0.0], [0.0, -5.0, 0.0]], [[0.0, 0.0, 5.0], [0.0, 0.0, 5.0]]
+  forces = torch.tensor([squeeze, squeeze, press])
+  monkeypatch.setattr(common_state, "finger_contact_forces", lambda *a: forces)
+  quat = torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(3, 2, 4)
+  # Fingertip gaps of 22, 4 and 22 mm.
+  data = SimpleNamespace(
+    body_link_quat_w=quat, joint_pos=torch.tensor([[0.011, 0.011], [0.002, 0.002], [0.011, 0.011]])
+  )
+  env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, device="cpu", num_envs=3)
+  finger_cfg = SimpleNamespace(name="robot", body_ids=[0, 1])
+  gripper_cfg = SimpleNamespace(name="robot", joint_ids=[0, 1])
+
+  def grasped(max_angle_deg, max_closure):
+    return common_state.is_grasped(
+      env, ("l", "r"), finger_cfg, GRASP["finger_outward_axes"], 0.2, max_angle_deg,
+      gripper_cfg, 0.04, 0.0, max_closure,
+    ).tolist()
+
+  assert grasped(110.0, 1.0) == [True, True, True]
+  assert grasped(60.0, 1.0) == [True, True, False]
+  assert grasped(60.0, 0.9375) == [True, False, False]

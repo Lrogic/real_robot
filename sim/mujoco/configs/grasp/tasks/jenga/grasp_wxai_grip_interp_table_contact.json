@@ -18,6 +18,7 @@
   "include_is_grasped_obs": true,
   "grasp_min_force": 0.2,
   "grasp_max_angle_deg": 110.0,
+  "grasp_max_closure": 1.0,
   "timing": {
     "sim_dt": 0.002,
     "control_hz": 20.0,

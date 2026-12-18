@@ -32,6 +32,7 @@
   "include_is_grasped_obs": true,
   "grasp_min_force": 0.2,
   "grasp_max_angle_deg": 110.0,
+  "grasp_max_closure": 1.0,
   "w_place": 1.0,
   "place_pos_scale": 30.0,
   "place_rot_scale": 2.0,

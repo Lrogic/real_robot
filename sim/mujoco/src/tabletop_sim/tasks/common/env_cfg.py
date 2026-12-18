@@ -167,6 +167,10 @@ class Entities:
       "finger_outward_axes": self.emb.finger_outward_axes,
       "min_force": task.grasp_min_force,
       "max_angle_deg": task.grasp_max_angle_deg,
+      "gripper_cfg": self.gripper(),
+      "open_pos": self.emb.gripper_open,
+      "closed_pos": self.emb.gripper_closed,
+      "max_closure": task.grasp_max_closure,
     }
 
 

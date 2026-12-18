@@ -58,9 +58,14 @@ def is_grasped(
   finger_outward_axes: tuple[tuple[float, float, float], tuple[float, float, float]],
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   grasped = task_state.is_grasped(
-    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
   )
   return grasped.float().unsqueeze(-1)
 

@@ -13,7 +13,7 @@ which lists every option)::
   {
     <shared with the grasp task: smoothness / joint-limit / gripper-switch weights,
      reward_normalization, include_is_grasped_obs, grasp_min_force,
-     grasp_max_angle_deg, timing, action, curriculum>,
+     grasp_max_angle_deg, grasp_max_closure, timing, action, curriculum>,
     <release rewards and terminations: w_place ... topple_displacement_m>,
     "domain_randomization": {<grasp's, minus object_reset_radius /
                               object_reset_yaw_range_deg / size-variant
@@ -370,6 +370,7 @@ class ReleaseTaskConfig:
   include_is_grasped_obs: bool = True
   grasp_min_force: float = 0.2
   grasp_max_angle_deg: float = 110.0
+  grasp_max_closure: float = 1.0
 
   # Release rewards.
   w_place: float = 1.0
@@ -505,6 +506,8 @@ class ReleaseTaskConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"task.{name} must be finite and nonnegative, got {value}")
+    if not 0 < self.grasp_max_closure <= 1:
+      raise ConfigError(f"task.grasp_max_closure must be in (0, 1], got {self.grasp_max_closure}")
     if not self.curriculum.enabled:
       raise ConfigError(
         "release needs curriculum.enabled: the opening score and the smoothness penalties are "

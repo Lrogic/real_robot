@@ -110,9 +110,15 @@ def is_grasped(
   finger_outward_axes: tuple[tuple[float, float, float], tuple[float, float, float]],
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
 ) -> torch.Tensor:
   """Both fingers push on the object with at least ``min_force`` newtons, within
-  ``max_angle_deg`` of their outward axis (ManiSkill's ``is_grasping`` test)."""
+  ``max_angle_deg`` of their outward axis (ManiSkill's ``is_grasping`` test),
+  and the gripper is at most ``max_closure`` closed (:func:`gripper_closure`; 1 always passes),
+  so a closed gripper pressing on the object does not count."""
   forces = finger_contact_forces(env, sensor_names)
   robot: Entity = env.scene[finger_cfg.name]
   finger_quat = robot.data.body_link_quat_w[:, finger_cfg.body_ids]
@@ -121,7 +127,9 @@ def is_grasped(
   magnitude = torch.linalg.norm(forces, dim=-1)
   cos = torch.sum(forces * axes, dim=-1) / magnitude.clamp_min(1e-9)
   per_finger = (magnitude >= min_force) & (cos >= math.cos(math.radians(max_angle_deg)))
-  return per_finger.all(dim=-1)
+  q = robot.data.joint_pos[:, gripper_cfg.joint_ids]
+  not_closed = gripper_closure(q[:, 0], q[:, 1], open_pos, closed_pos) <= max_closure
+  return per_finger.all(dim=-1) & not_closed
 
 
 # Velocities.

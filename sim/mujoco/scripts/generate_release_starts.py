@@ -164,7 +164,7 @@ class Generator:
     self.arm_cfg = ent.arm()
     self.tcp_cfg = ent.tcp()
     for c in (self.hold_params["object_cfg"], self.hold_params["finger_cfg"], self.grasp_params["finger_cfg"],
-              self.arm_cfg, self.tcp_cfg):
+              self.hold_params["gripper_cfg"], self.grasp_params["gripper_cfg"], self.arm_cfg, self.tcp_cfg):
       c.resolve(env.scene)
     self.robot = env.scene["robot"]
     self.object = env.scene[self.obj]

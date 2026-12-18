@@ -28,6 +28,10 @@ def grasped_lifted_fraction(
   finger_outward_axes: tuple[tuple[float, float, float], tuple[float, float, float]],
   min_force: float,
   max_angle_deg: float,
+  gripper_cfg: SceneEntityCfg,
+  open_pos: float,
+  closed_pos: float,
+  max_closure: float,
   command_name: str,
   object_cfg: SceneEntityCfg,
   lift_threshold: float,
@@ -35,7 +39,8 @@ def grasped_lifted_fraction(
   """Use with ``reduce="sum"``: steps both grasped and within ``lift_threshold``
   of the target / max episode length."""
   grasped = common_state.is_grasped(
-    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg
+    env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg,
+    gripper_cfg, open_pos, closed_pos, max_closure,
   )
   lifted = task_state.is_lifted(env, command_name, object_cfg, lift_threshold)
   return (grasped & lifted).float() / env.max_episode_length
