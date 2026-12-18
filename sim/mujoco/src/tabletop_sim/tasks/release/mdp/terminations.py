@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.release.mdp import task_state
 
 if TYPE_CHECKING:
@@ -29,9 +29,9 @@ def object_dropped(
   max_angle_deg: float,
 ) -> torch.Tensor:
   """Not grasped, and the object's centre is ``drop_below_goal_m`` below the goal's."""
-  pos, _ = grasp_state.object_pose_w(env, object_cfg)
+  pos, _ = common_state.object_pose_w(env, object_cfg)
   low = pos[:, 2] < task_state.goal(env, command_name).goal_pos[:, 2] - drop_below_goal_m
-  grasped = grasp_state.is_grasped(env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg)
+  grasped = common_state.is_grasped(env, sensor_names, finger_cfg, finger_outward_axes, min_force, max_angle_deg)
   return low & ~grasped
 
 

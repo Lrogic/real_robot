@@ -7,8 +7,8 @@ import pytest
 import torch
 
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum
-from tabletop_sim.tasks.grasp.mdp.curriculum import DifficultyCurriculum
+from tabletop_sim.tasks.common.mdp import curriculum
+from tabletop_sim.tasks.common.mdp.curriculum import DifficultyCurriculum
 
 
 def _cur(num_envs: int, **kwargs) -> DifficultyCurriculum:

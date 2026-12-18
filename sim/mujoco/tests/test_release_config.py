@@ -17,7 +17,7 @@ JENGA_TASKS = RELEASE / "tasks" / "jenga"
 JENGA_SCENES = RELEASE / "scenes" / "jenga"
 TOWER_TASK = JENGA_TASKS / "release_tower_wxai.json"
 TOWER_SCENE = JENGA_SCENES / "tabletop_jenga_tower_wxai.json"
-BRIDGE_TASK = JENGA_TASKS / "release_bridge_wxai.json"
+BRIDGE_TASK = JENGA_TASKS / "release_bridge_wide_10hz_ramp_wxai.json"
 BRIDGE_SCENE = JENGA_SCENES / "tabletop_jenga_bridge_wxai.json"
 
 
@@ -89,9 +89,7 @@ def test_dataset_path_resolves_against_the_task_file():
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
     (lambda d: d.update(w_action_rate=0.5), "w_action_rate"),
-    (lambda d: (d.update(smoothness_curriculum=True), d["curriculum"].update(enabled=False)), "smoothness_curriculum"),
-    (lambda d: (d.update(release_stillness_curriculum=True), d["curriculum"].update(enabled=False)),
-     "release_stillness_curriculum"),
+    (lambda d: d["curriculum"].update(enabled=False), "needs curriculum.enabled"),
     (lambda d: d.update(release_closeness_pos_scale=-1.0), "release_closeness_pos_scale"),
     (lambda d: d.update(release_stillness_spin_scale=-0.5), "release_stillness_spin_scale"),
   ],
@@ -199,57 +197,29 @@ def test_object_solref_reaches_the_compiled_geom():
   assert tuple(model.geom_solref[geom]) == pytest.approx((0.004, 1.0))
 
 
-def test_stillness_scaling_is_off_except_in_the_wide_bridge():
-  wide = (
-    "release_bridge_wide_wxai.json",
-    "release_bridge_wide_10hz_wxai.json",
-    "release_bridge_wide_10hz_smooth_wxai.json",
-    "release_bridge_wide_10hz_close_wxai.json",
-    "release_bridge_wide_10hz_ramp_wxai.json",
-  )
-  for path in sorted(JENGA_TASKS.glob("*.json")):
-    on = load_release_task_config(path).release_scale_by_stillness
-    assert on == (path.name in wide), path.name
+@pytest.mark.parametrize("task_path", TASKS, ids=lambda p: p.name)
+def test_checked_in_tasks_use_the_same_smoothness_weights(task_path):
+  task = load_release_task_config(task_path)
+  assert (task.w_joint_vel, task.w_action_rate) == (-0.5, -0.5)
 
 
-def test_wide_bridge_10hz_differs_only_in_rate_and_rate_dependent_weights():
-  base = json.loads((JENGA_TASKS / "release_bridge_wide_wxai.json").read_text())
-  fast = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_wxai.json").read_text())
-  assert fast["timing"] == {**base["timing"], "control_hz": 10.0, "episode_steps": 75}
-  # A per-event penalty doubles with the tick length: halved to keep its cost per event.
-  assert fast["w_terminated"] == base["w_terminated"] / 2
-  assert (fast["w_arm_speed"], fast["w_joint_vel"]) == (0.0, -1.0)
-  for k in ("timing", "w_terminated", "w_arm_speed", "w_joint_vel"):
-    base.pop(k); fast.pop(k)
-  assert fast == base
-
-
-def test_wide_bridge_10hz_close_adds_closeness_and_the_smoothness_curriculum():
-  smooth = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
-  close = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").read_text())
-  changed = {"release_scale_by_closeness": True, "smoothness_curriculum": True, "w_released": 5.0}
-  assert {k: close[k] for k in changed} == changed
-  assert {**smooth, **changed} == close
-  assert load_release_task_config(JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").curriculum.enabled
-
-
-def test_wide_bridge_10hz_ramp_blends_stillness_with_longer_episodes_and_larger_actions():
-  close = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_close_wxai.json").read_text())
-  ramp = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_ramp_wxai.json").read_text())
-  changed = {"release_stillness_curriculum": True}
-  assert {k: ramp[k] for k in changed} == changed
-  assert ramp["timing"] == {**close["timing"], "episode_steps": 150}  # 15 s at 10 Hz
-  # Twice the TCP step per action, so a saturated action moves the stuck arm more.
-  assert ramp["action"] == {**close["action"], "ee_pos_scale": 0.02, "ee_rot_scale": 0.1}
-  assert {**close, **changed, "timing": ramp["timing"], "action": ramp["action"]} == ramp
-
-
-def test_wide_bridge_10hz_smooth_adds_action_rate():
-  fast = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_wxai.json").read_text())
-  smooth = json.loads((JENGA_TASKS / "release_bridge_wide_10hz_smooth_wxai.json").read_text())
-  changed = {"w_action_rate": -0.5, "w_joint_vel": -0.5}
-  assert {k: smooth[k] for k in changed} == changed
-  assert {**fast, **changed} == smooth
+@pytest.mark.parametrize(
+  "key",
+  [
+    "w_arm_speed",
+    "arm_speed_threshold",
+    "w_release_moving",
+    "release_scale_by_stillness",
+    "release_scale_by_closeness",
+    "release_stillness_curriculum",
+    "smoothness_curriculum",
+  ],
+)
+def test_removed_keys_rejected(tmp_path, key):
+  data = _tower()
+  data[key] = 0.0
+  with pytest.raises(ConfigError, match="unknown keys"):
+    _load(tmp_path, data)
 
 
 OLD_START_KEYS = {

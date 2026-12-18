@@ -1,6 +1,6 @@
 """Release reward terms (unweighted, stateless; weights and signs come from the
-term configs). Speed, joint-limit, gripper-switch and contact-fraction terms
-reuse grasp's ``rewards`` module."""
+term configs). The smoothness, speed, joint-limit, gripper-switch and contact-fraction terms
+are shared (``tasks/common/mdp/rewards.py``)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.grasp.mdp import rewards as grasp_rewards
-from tabletop_sim.tasks.grasp.mdp.rewards import action_rate_clipped, joint_vel_l2  # noqa: F401 (shared with grasp)
-from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
+from tabletop_sim.tasks.common.mdp import rewards as common_rewards
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.release.mdp import task_state
 
 if TYPE_CHECKING:
@@ -44,8 +43,8 @@ def released(
   """In [0, 1]: placed within the tolerances, no finger contact, gripper open,
   times the object's current stillness (``stillness_speed_scale`` per m/s,
   ``stillness_spin_scale`` per rad/s). With ``stillness_action_name``, also times the
-  lowest opening score of the episode (``HeldGripperAction.release_quality``: stillness, times
-  closeness to the goal when configured)."""
+  lowest opening score of the episode (``HeldGripperAction.release_quality``: closeness
+  to the goal, times stillness blended in by curriculum difficulty)."""
   ok = let_go_at_goal(
     env, command_name, object_cfg, pos_tol, rot_tol_deg, sensor_names, gripper_cfg, open_pos, closed_pos, max_closure
   )
@@ -89,8 +88,8 @@ def retreat(
   the object's centre, as a fraction of ``retreat_distance``. Both capped at 1. Independent
   of ``released``'s stillness and opening score: place and released reward placing and
   letting go well, retreat backing away after."""
-  tcp_pos, _ = grasp_state.tcp_pose_w(env, tcp_cfg)
-  obj_pos, _ = grasp_state.object_pose_w(env, gate_params["object_cfg"])
+  tcp_pos, _ = common_state.tcp_pose_w(env, tcp_cfg)
+  obj_pos, _ = common_state.object_pose_w(env, gate_params["object_cfg"])
   if retreat_mode == "distance":
     away = (torch.linalg.norm(tcp_pos - obj_pos, dim=-1) / retreat_distance).clamp(0.0, 1.0)
   elif retreat_mode == "height":
@@ -102,8 +101,8 @@ def retreat(
 
 def robot_collision(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
   """In [0, 1]: the largest of the sensors' contact fractions over the control
-  step's substeps (grasp's ``table_contact`` per sensor)."""
-  fractions = torch.stack([grasp_rewards.table_contact(env, name) for name in sensor_names])
+  step's substeps (the common ``table_contact`` per sensor)."""
+  fractions = torch.stack([common_rewards.table_contact(env, name) for name in sensor_names])
   return fractions.max(dim=0).values
 
 
@@ -113,19 +112,3 @@ def support_disturb(
   """In [0, 1): mean over relative objects of tanh(pos_scale * d + rot_scale * angle)."""
   d, angle = task_state.support_displacement(env, command_name, support_names)
   return torch.tanh(pos_scale * d + rot_scale * angle).mean(dim=-1)
-
-
-def gripper_opened(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
-  """True on the control step whose gripper target switched from closed to open
-  (``GripperAction.switched`` toward the open side)."""
-  term = env.action_manager.get_term(action_name)
-  middle = 0.5 * (term.cfg.open_pos + term.cfg.closed_pos)  # type: ignore[attr-defined]
-  toward_open = (term._target[:, 0] - middle) * (term.cfg.open_pos - term.cfg.closed_pos) > 0  # type: ignore[attr-defined]
-  return term.switched & toward_open  # type: ignore[attr-defined]
-
-
-def release_moving(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEntityCfg) -> torch.Tensor:
-  """In [0, 1): on the step the gripper is commanded open, 1 - stillness of the
-  object (about 1 when it moves at ~0.1 m/s or spins at ~1 rad/s, about 0 at
-  rest); 0 on every other step. Use with a nonpositive weight."""
-  return gripper_opened(env, action_name).float() * (1.0 - task_state.stillness(env, object_cfg))

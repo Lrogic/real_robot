@@ -11,6 +11,17 @@ and why the start-state transport loses about half its attempts. Results are fro
 Code: `sim/mujoco/src/tabletop_sim/tasks/release/`, task schema in `scene/release_config.py`,
 start states from `scripts/generate_release_starts.py`. Configs: `configs/release/{scenes,tasks}/<object>/`.
 
+**Changed on 2026-12-17 (grasp and release unified).** The text below describes the tasks as they
+were trained. On main now:
+- Scoring each opening by closeness and by stillness (blended in by the curriculum), and scaling
+  `w_joint_vel` / `w_action_rate` by the curriculum, are always on. Their switches
+  (`release_scale_by_stillness`, `release_scale_by_closeness`, `release_stillness_curriculum`,
+  `smoothness_curriculum`) are gone, and release needs `curriculum.enabled`.
+- `w_arm_speed`, `arm_speed_threshold` and `w_release_moving` are removed.
+- Of the jenga tasks only `release_tower_wxai.json` and `release_bridge_wide_10hz_ramp_wxai.json`
+  remain. The deleted `release_bridge_*` files and the code for all of the above are on branch
+  `pre-grasp-release-unification`.
+
 ## How the release task works
 
 - **Relative goals.** The goal is given in an *anchor frame* together with the *relative objects*
@@ -624,7 +635,7 @@ The close task (with `w_released` 5, `place` 30 and 2) plus:
 
 ## Open items
 
-- Train `release_bridge_wide_10hz_close_wxai.json` (16 steps per iteration, `gamma` 0.98,
+- Train `release_bridge_wide_10hz_ramp_wxai.json` (16 steps per iteration, `gamma` 0.98,
   `lam` 0.9); check that the block is lowered before the fingers open, and compare
   `released_frac`, `release_quality`, `gripper_switches` and the shake measures above.
 - Recheck the small-action response: in `round2` the policy moved the TCP about 10 mm per 0.1 s
@@ -636,7 +647,7 @@ The close task (with `w_released` 5, `place` 30 and 2) plus:
 - Start-state lift: change the lift's order so `joint_3` is not pinned (see "Why the lift times
   out"). Make the generator report kept / finished attempts.
 - Simplify the gripper "opened" check to `target == open_pos` for binary grippers, in
-  `HeldGripperAction` and in `gripper_opened` (`rewards.py`).
+  `HeldGripperAction`.
 - Real side: in `anchor_check` the support was masked first, so `tracked_name: obj1` in
   `manipulation/policy/jenga/config.yaml` tracked the support. Set it to `obj2`, or mask the block
   first, for real runs.

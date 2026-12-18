@@ -16,9 +16,11 @@ from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.embodiments.base import finger_collision_geoms, load_spec
 from tabletop_sim.scene import ConfigError, FrictionRandomizationConfig, load_scene_config, load_task_config
 from tabletop_sim.scene.builder import HULL_REF_PREFIX, PairGeom, mixed_solver_params
-from tabletop_sim.tasks.grasp import mdp
+from tabletop_sim.tasks.common import mdp as common_mdp
+from tabletop_sim.tasks.common.mdp import curriculum
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.grasp.env_cfg import CONFIGS_DIR, make_grasp_env_cfg
-from tabletop_sim.tasks.grasp.mdp import curriculum, task_state
+from tabletop_sim.tasks.grasp.mdp import task_state
 from task_files import CUBE_SCENE, JENGA_SCENE, task_file
 
 FRICTION_TASK = task_file("friction")
@@ -148,8 +150,8 @@ def test_disabled_adds_nothing(tmp_path):
 def test_event_wiring(tmp_path):
   cfg, _ = _compiled(_jenga_scene(tmp_path, table_last=True), _task(tmp_path))
   term = cfg.events[EVENT]
-  assert term.func is mdp.RandomizePairFriction and term.mode == "reset"
-  assert mdp.RandomizePairFriction.model_fields == ("pair_friction",)
+  assert term.func is common_mdp.RandomizePairFriction and term.mode == "reset"
+  assert common_mdp.RandomizePairFriction.model_fields == ("pair_friction",)
   p = term.params
   assert p["gripper_cfg"].name == p["table_cfg"].name == "jenga"
   assert p["gripper_friction"] == GRIPPER and p["table_friction"] == TABLE
@@ -504,7 +506,7 @@ def _scripted_grasp(env, steps=120):
   goal = task_state.goal(env, "grasp")
   tcp = env.reward_manager.get_term_cfg("reach").params["tcp_cfg"]
   for i in range(steps):
-    o, t = obj.data.root_link_pos_w, task_state.tcp_pose_w(env, tcp)[0]
+    o, t = obj.data.root_link_pos_w, common_state.tcp_pose_w(env, tcp)[0]
     if i < 30:
       target, grip = o + torch.tensor([0, 0, 0.06], device=DEVICE), 1.0
     elif i < 50:

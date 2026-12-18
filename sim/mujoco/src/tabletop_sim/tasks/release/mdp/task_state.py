@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.grasp.mdp import task_state as grasp_state
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.release.mdp import placement
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ def placement_error(
   env: ManagerBasedRlEnv, command_name: str, object_cfg: SceneEntityCfg
 ) -> tuple[torch.Tensor, torch.Tensor]:
   """(position error m, rotation error rad to the closest symmetric goal)."""
-  pos, quat = grasp_state.object_pose_w(env, object_cfg)
+  pos, quat = common_state.object_pose_w(env, object_cfg)
   g = goal(env, command_name)
   d_pos = torch.linalg.norm(pos - g.goal_pos, dim=-1)
   d_rot = placement.symmetric_rotation_distance(g.goal_quat, quat, g.cfg.symmetry)
@@ -56,17 +56,15 @@ def gripper_open(
   env: ManagerBasedRlEnv, gripper_cfg: SceneEntityCfg, open_pos: float, closed_pos: float, max_closure: float
 ) -> torch.Tensor:
   q = env.scene[gripper_cfg.name].data.joint_pos[:, gripper_cfg.joint_ids]
-  return grasp_state.gripper_closure(q[:, 0], q[:, 1], open_pos, closed_pos) <= max_closure
+  return common_state.gripper_closure(q[:, 0], q[:, 1], open_pos, closed_pos) <= max_closure
 
 
 def stillness(
   env: ManagerBasedRlEnv, object_cfg: SceneEntityCfg, speed_scale: float = 5.0, spin_scale: float = 2.0
 ) -> torch.Tensor:
   """In (0, 1]: 1 at rest (grasp's ``stable_hold`` form; its scales 5 and 2 by default)."""
-  lin, ang = grasp_state.object_speeds(env, object_cfg)
-  return grasp_state.stillness_from_speeds(lin, ang, speed_scale, spin_scale)
-
-
+  lin, ang = common_state.object_speeds(env, object_cfg)
+  return common_state.stillness_from_speeds(lin, ang, speed_scale, spin_scale)
 
 
 def support_displacement(

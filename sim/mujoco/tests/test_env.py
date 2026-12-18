@@ -11,8 +11,10 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.utils.lab_api.math import quat_inv, quat_mul, quat_unique
 from tabletop_sim.embodiments import get_embodiment
+from tabletop_sim.tasks.common.mdp import curriculum
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
-from tabletop_sim.tasks.grasp.mdp import GraspGoalCommand, curriculum, task_state
+from tabletop_sim.tasks.grasp.mdp import GraspGoalCommand, task_state
 from task_files import CUBE_SCENE, task_file
 
 STANDARD_TASK = task_file("standard")
@@ -47,7 +49,6 @@ class _TaskView:
     p = env.reward_manager.get_term_cfg("stable_hold").params
     self.object_cfg = p["object_cfg"]
     self.tcp_cfg = env.reward_manager.get_term_cfg("reach").params["tcp_cfg"]
-    self.arm_cfg = env.reward_manager.get_term_cfg("arm_speed").params["asset_cfg"]
     self.gripper_cfg = env.reward_manager.get_term_cfg("gripper_speed").params["asset_cfg"]
     self.limit_cfg = env.reward_manager.get_term_cfg("joint_pos_limits").params["asset_cfg"]
     self.grasp_params = {
@@ -67,16 +68,13 @@ class _TaskView:
     """This step's unweighted stable_hold reward, as the reward manager saw it."""
     return self.env.reward_manager._step_reward[:, self.hold_idx] / self.hold_weight
 
-  def joint_vel(self, cfg):
-    return self.env.scene["robot"].data.joint_vel[:, cfg.joint_ids]
-
   @property
   def object_pos_w(self):
-    return task_state.object_pose_w(self.env, self.object_cfg)[0]
+    return common_state.object_pose_w(self.env, self.object_cfg)[0]
 
   @property
   def tcp_pos_w(self):
-    return task_state.tcp_pose_w(self.env, self.tcp_cfg)[0]
+    return common_state.tcp_pose_w(self.env, self.tcp_cfg)[0]
 
   @property
   def target_pos(self):
@@ -88,14 +86,14 @@ class _TaskView:
 
   @property
   def is_grasped(self):
-    return task_state.is_grasped(self.env, **self.grasp_params)
+    return common_state.is_grasped(self.env, **self.grasp_params)
 
   @property
   def is_lifted(self):
     return task_state.is_lifted(self.env, "grasp", self.object_cfg, self.lift_threshold)
 
   def object_speeds(self):
-    return task_state.object_speeds(self.env, self.object_cfg)
+    return common_state.object_speeds(self.env, self.object_cfg)
 
 
 def _tracker(env) -> _TaskView:
@@ -111,16 +109,18 @@ def ee_env(tmp_path_factory):
 
 def test_observation_layout(ee_env):
   obs, _ = ee_env.reset()
-  assert obs["actor"].shape == (NUM_ENVS, 37)
-  assert obs["critic"].shape == (NUM_ENVS, 38)
+  assert obs["actor"].shape == (NUM_ENVS, 40)
+  assert obs["critic"].shape == (NUM_ENVS, 48)
   assert ee_env.action_manager.total_action_dim == 7
   assert ee_env.max_episode_length == 300
   t = _tracker(ee_env)
-  actor = obs["actor"]
-  # object_pose z in root frame (base at z=0) and obj_to_goal = +lift height.
-  torch.testing.assert_close(actor[:, 26], t.object_pos_w[:, 2], atol=1e-4, rtol=0)
+  actor, critic = obs["actor"], obs["critic"]
+  # The critic's object_pose z in the root frame (base at z=0), the actor's TCP + tcp_to_obj z
+  # (it has no object_pose), and obj_to_goal = +lift height.
+  torch.testing.assert_close(critic[:, 26], t.object_pos_w[:, 2], atol=1e-4, rtol=0)
+  torch.testing.assert_close(actor[:, 18] + actor[:, 26], t.object_pos_w[:, 2], atol=1e-4, rtol=0)
   torch.testing.assert_close(
-    actor[:, 34:37], torch.tensor([0.0, 0.0, 0.03], device=DEVICE).expand(NUM_ENVS, 3),
+    actor[:, 31:34], torch.tensor([0.0, 0.0, 0.03], device=DEVICE).expand(NUM_ENVS, 3),
     atol=1e-4, rtol=0,
   )
   # Closure at the ready pose (carriages at 0.026); nothing grasped.
@@ -128,8 +128,10 @@ def test_observation_layout(ee_env):
   torch.testing.assert_close(
     actor[:, 23], torch.full((NUM_ENVS,), 1 - 0.026 / open_pos, device=DEVICE), atol=1e-3, rtol=0
   )
-  torch.testing.assert_close(obs["critic"][:, :37], actor)
-  assert (obs["critic"][:, 37] == 0).all()
+  # Without noise the actor's terms are the critic's, minus object_pose (24:31) and is_grasped (41).
+  torch.testing.assert_close(torch.cat((critic[:, :24], critic[:, 31:41], critic[:, 42:]), -1), actor)
+  assert (critic[:, 41] == 0).all()
+  assert (actor[:, 34:] == 0).all()  # last_action: nothing applied yet
 
 
 def test_manipulated_object_resets_in_xy_disk(ee_env):
@@ -141,7 +143,7 @@ def test_manipulated_object_resets_in_xy_disk(ee_env):
   moved = yawed = False
   for _ in range(8):
     ee_env.reset()
-    pos, quat = task_state.object_pose_w(ee_env, _tracker(ee_env).object_cfg)
+    pos, quat = common_state.object_pose_w(ee_env, _tracker(ee_env).object_cfg)
     delta = pos - nominal[:, :3]
     assert (torch.linalg.norm(delta[:, :2], dim=-1) <= 0.05 + 1e-5).all()
     torch.testing.assert_close(delta[:, 2], torch.zeros(NUM_ENVS, device=DEVICE), atol=1e-4, rtol=0)
@@ -169,7 +171,6 @@ def test_reward_matches_formula(ee_env):
     grasped = t.is_grasped.float()
     lifted = (d_goal <= 0.01).float()
     lin, ang = t.object_speeds()
-    arm_excess = ((t.joint_vel(t.arm_cfg).abs() - 0.5).clamp(min=0) ** 2).sum(-1)
     q = t.env.scene["robot"].data.joint_pos[:, t.limit_cfg.joint_ids]
     soft = t.env.scene["robot"].data.soft_joint_pos_limits[:, t.limit_cfg.joint_ids]
     outside = ((soft[..., 0] - q).clamp(min=0) + (q - soft[..., 1]).clamp(min=0)).sum(-1)
@@ -178,7 +179,6 @@ def test_reward_matches_formula(ee_env):
       + 1.0 * grasped
       + 1.0 * grasped * (1 - torch.tanh(30 * d_goal))
       + 1.0 * grasped * lifted * (1 - torch.tanh(5 * lin)) * (1 - torch.tanh(2 * ang))
-      - 0.1 * arm_excess
       - 10.0 * outside
     ) / 10.0
     assert torch.isfinite(reward).all()
@@ -465,7 +465,7 @@ def test_delta_joint_action(tmp_path_factory):
   env = _make_env(_scene_file(tmp_path_factory), action_space="delta_joint_abs_gripper")
   try:
     obs, _ = env.reset()
-    assert obs["actor"].shape == (NUM_ENVS, 37)
+    assert obs["actor"].shape == (NUM_ENVS, 40)
     arm = env.action_manager.get_term("arm")
     q0 = obs["actor"][:, :6].clone()
     action = torch.zeros(NUM_ENVS, 7, device=DEVICE)
@@ -708,7 +708,7 @@ def test_trossen_embodiment(tmp_path_factory):
   env = _make_env(scene, num_envs=2)
   try:
     obs, _ = env.reset()
-    assert obs["actor"].shape == (2, 37)
+    assert obs["actor"].shape == (2, 40)
     for _ in range(5):
       obs, reward, *_ = env.step(torch.zeros(2, 7, device=DEVICE))
     assert torch.isfinite(obs["actor"]).all() and torch.isfinite(reward).all()
@@ -716,31 +716,38 @@ def test_trossen_embodiment(tmp_path_factory):
     env.close()
 
 
-def test_smooth_relative_v2_observations_and_penalties(tmp_path_factory):
-  from tabletop_sim.tasks.grasp.mdp import observations as gobs
-  env = _make_env(_scene_file(tmp_path_factory), task=task_file("smooth_relative_v2"))
-  om = env.observation_manager
-  actor, critic = om.active_terms["actor"], om.active_terms["critic"]
-  assert actor == ["qpos", "qvel", "ee_pose", "gripper_width", "tcp_to_obj_pose", "obj_to_goal_pos", "last_action"]
-  assert {"object_pose", "tcp_to_obj_pose", "last_action"} <= set(critic) and "tcp_to_obj_pos" not in critic
-  rm = env.reward_manager
-  assert "arm_speed" in rm.active_terms and rm.get_term_cfg("arm_speed").weight == 0.0
-  for name in ("joint_vel", "action_rate"):
-    assert rm.get_term_cfg(name).params["by_difficulty"] is True
-  env.reset()
-  a = torch.zeros(NUM_ENVS, env.action_manager.total_action_dim, device=DEVICE)
-  a[:, 0] = 3.0; a[:, 2] = -0.5; a[:, -1] = -1.0
-  env.step(a)
-  obs = om.compute_group("actor")
-  # last_action: the applied arm action, clipped; the actor's last term.
-  torch.testing.assert_close(obs[:, -6:], a[:, :6].clamp(-1, 1))
-  # The pose's position part is the old position-only term.
-  p = om._group_obs_term_cfgs["actor"][actor.index("tcp_to_obj_pose")].params
-  pose = gobs.tcp_to_obj_pose(env, p["tcp_cfg"], env.reward_manager.get_term_cfg("stable_hold").params["object_cfg"])
-  pos = gobs.tcp_to_obj_pos(env, p["tcp_cfg"], env.reward_manager.get_term_cfg("stable_hold").params["object_cfg"])
-  torch.testing.assert_close(pose[:, :3], pos)
-  # The curriculum starts at difficulty 0, so the smoothness penalties are 0 though the arm moves.
-  for name in ("joint_vel", "action_rate"):
-    cfg = rm.get_term_cfg(name)
-    assert torch.all(cfg.func(env, **cfg.params) == 0.0)
-  env.close()
+def test_last_action_and_smoothness_penalties(tmp_path_factory):
+  """last_action is the clipped arm action; both penalties scale with the curriculum difficulty."""
+  env = _make_env(_scene_file(tmp_path_factory), task=task_file("curriculum"))
+  try:
+    om, rm = env.observation_manager, env.reward_manager
+    assert om.active_terms["actor"] == [
+      "qpos", "qvel", "ee_pose", "gripper_width", "tcp_to_obj_pose", "obj_to_goal_pos", "last_action"
+    ]
+    assert om.active_terms["critic"] == [
+      "qpos", "qvel", "ee_pose", "gripper_width", "object_pose", "tcp_to_obj_pose", "obj_to_goal_pos",
+      "is_grasped", "last_action",
+    ]
+    assert "arm_speed" not in rm.active_terms
+    jv, ar = rm.get_term_cfg("joint_vel"), rm.get_term_cfg("action_rate")
+    assert jv.weight == ar.weight == pytest.approx(-0.05)  # -0.5 / reward_normalization
+    first = torch.zeros(NUM_ENVS, env.action_manager.total_action_dim, device=DEVICE)
+    first[:, 0], first[:, 2], first[:, -1] = 3.0, -0.5, -1.0
+    second = first.clone()
+    second[:, 0], second[:, -1] = -0.25, 1.0
+    for d in (0.0, 0.5, 1.0):
+      state = curriculum.get_curriculum_state(env)
+      state.stage = round(d / state.difficulty_increment)
+      env.reset()
+      env.step(first)
+      env.step(second)
+      torch.testing.assert_close(om.compute_group("actor")[:, -6:], second[:, :6].clamp(-1, 1))
+      speed = env.scene["robot"].data.joint_vel[:, jv.params["asset_cfg"].joint_ids]
+      assert speed.shape[1] == 6 and float(speed.abs().max()) > 0.0
+      torch.testing.assert_close(jv.func(env, **jv.params), d * (speed**2).sum(-1))
+      # The arm action only, clipped to [-1, 1]: 1 -> -0.25.
+      torch.testing.assert_close(
+        ar.func(env, **ar.params), torch.full((NUM_ENVS,), d * 1.25**2, device=DEVICE)
+      )
+  finally:
+    env.close()

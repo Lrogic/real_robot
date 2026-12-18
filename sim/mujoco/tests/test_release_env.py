@@ -1,22 +1,17 @@
-"""Release env on a small start-state dataset (200 rows, enough to cover
-every size variant) made by the real generator (grasp policy + scripted
-transport) on the tower scene. Needs CUDA and the upright-block grasp
-checkpoint (UPRIGHT_GRASP_CHECKPOINT, the policy the tower scene was built
-for); skips otherwise."""
+"""Release env on the tower task's start-state dataset (``data/release_starts/tower_wxai.pt``,
+made by ``scripts/generate_release_starts.py``). Needs CUDA and that dataset; skips otherwise."""
 
-import importlib.util
 import json
-from argparse import Namespace
 from pathlib import Path
 
 import pytest
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
-from tabletop_sim import CONFIGS_DIR, PACKAGE_ROOT
+from tabletop_sim import CONFIGS_DIR
 from tabletop_sim.scene import load_scene_config
 from tabletop_sim.scene.release_config import load_release_task_config
-from tabletop_sim.tasks.grasp.mdp import task_state
+from tabletop_sim.tasks.common.mdp import task_state
 from tabletop_sim.tasks.release import env_cfg as rc
 from tabletop_sim.tasks.release import starts
 from tabletop_sim.tasks.release.mdp import current_rows, placement, rewards, terminations
@@ -25,14 +20,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUD
 DEVICE = "cuda:0"
 SCENE = CONFIGS_DIR / "release" / "scenes" / "jenga" / "tabletop_jenga_tower_wxai.json"
 TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.json"
-UPRIGHT_GRASP_CHECKPOINT = (
-  PACKAGE_ROOT / "logs/rsl_rl/joint_friction-no_slip_interpolation/2026-11-19_14-33-28/model_999.pt"
-)
 NUM_ENVS = 32
-
-
-def _grasp_checkpoint() -> Path:
-  return UPRIGHT_GRASP_CHECKPOINT
 
 
 def _task_file(tmp: Path, dataset: Path, **edits) -> Path:
@@ -50,24 +38,11 @@ def _task_file(tmp: Path, dataset: Path, **edits) -> Path:
 
 
 @pytest.fixture(scope="module")
-def dataset(tmp_path_factory) -> Path:
-  ckpt = _grasp_checkpoint()
-  if not ckpt.is_file():
-    pytest.skip(f"grasp checkpoint {ckpt} not found")
-  spec = importlib.util.spec_from_file_location(
-    "generate_release_starts", PACKAGE_ROOT / "scripts" / "generate_release_starts.py"
-  )
-  gen = importlib.util.module_from_spec(spec)
-  spec.loader.exec_module(gen)  # type: ignore[union-attr]
-  out = tmp_path_factory.mktemp("starts") / "starts.pt"
-  args = Namespace(
-    scene=str(SCENE), task=str(TASK), grasp_checkpoint=str(ckpt),
-    grasp_task=str(ckpt.parent / "params" / "task.json"), out=str(out), rows=200, num_envs=256,
-    difficulty=1.0, hold_steps=10, grasp_timeout=250, phase_timeout=120, seed=0, device=DEVICE,
-  )
-  torch.manual_seed(0)
-  gen.Generator(args).run()
-  return out
+def dataset() -> Path:
+  path = load_release_task_config(TASK).start.dataset
+  if not path.is_file():
+    pytest.skip(f"no release starts at {path}; make them with scripts/generate_release_starts.py")
+  return path
 
 
 def _env(tmp: Path, dataset: Path, num_envs: int = NUM_ENVS, **edits) -> ManagerBasedRlEnv:
@@ -86,8 +61,8 @@ def test_dataset_rows_are_held_and_inside_the_ball(dataset):
   data = torch.load(dataset, weights_only=False)
   meta = json.loads(starts.meta_path(dataset).read_text())
   task = load_release_task_config(TASK)
-  assert data["variant_scale"].shape[0] == 200 and meta["rows"] == 200
-  assert meta["kept"] >= 200 and meta["attempts"] >= meta["kept"]
+  assert data["variant_scale"].shape[0] == meta["rows"]
+  assert meta["kept"] >= meta["rows"] and meta["attempts"] >= meta["kept"]
   delta = data["object_root_state"][:, :3] - data["goal_pose"][:, :3]
   assert float(torch.linalg.norm(delta, dim=-1).max()) <= task.start.ball_radius + 1e-6
   assert float(delta[:, 2].min()) >= task.start.min_height_above_goal - 0.002
@@ -191,45 +166,10 @@ def test_termination_counts_are_running_totals(tmp_path, dataset):
   env.close()
 
 
-def test_release_moving_penalizes_opening_on_a_moving_object(tmp_path, dataset):
-  """release_moving fires only on the step the gripper is commanded open, and is
-  about 0 when the held object is still and large when it moves."""
-  env = _env(tmp_path, dataset, num_envs=16)
-  ocfg = env.reward_manager.get_term_cfg("release_moving").params["object_cfg"]
-  dim = env.action_manager.total_action_dim
-
-  def penalty_on_open(arm_action):
-    env.reset()
-    hold = torch.zeros(env.num_envs, dim, device=DEVICE)
-    hold[:, -1] = -1.0
-    for _ in range(15):  # settle in the hand, gripper closed
-      env.step(hold)
-    move = hold.clone()
-    move[:, :6] = torch.tensor(arm_action, device=DEVICE)
-    for _ in range(3):
-      env.step(move)
-    assert float(rewards.release_moving(env, "gripper", ocfg).abs().max()) == 0.0  # no switch yet
-    opened = move.clone()
-    opened[:, -1] = 1.0
-    env.step(opened)
-    at_open = rewards.release_moving(env, "gripper", ocfg).clone()
-    env.step(opened)
-    after = rewards.release_moving(env, "gripper", ocfg)
-    assert float(after.abs().max()) == 0.0  # only the switching step counts
-    return at_open
-
-  still = penalty_on_open([0.0] * 6)
-  moving = penalty_on_open([0.0, 0.0, -1.0, 0.0, 0.0, 1.0])  # descend and turn at full speed
-  assert float(still.median()) < 0.1
-  assert float(moving.median()) > 0.3
-  env.close()
-
-
 def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
-  """With release_scale_by_stillness, the gripper action records the object's stillness when
-  the command switches to open and keeps the episode's minimum; released (and retreat
-  through it) are multiplied by it."""
-  env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True)
+  """The gripper action scores the state in which the command switches to open and keeps the
+  episode's minimum; released is multiplied by it. At full difficulty, so stillness counts."""
+  env = _env(tmp_path, dataset, num_envs=16, **{"curriculum.initial_difficulty": 1.0})
   grip = env.action_manager.get_term("gripper")
   params = dict(env.reward_manager.get_term_cfg("released").params)
   assert params["stillness_action_name"] == "gripper"
@@ -256,7 +196,8 @@ def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
   assert float(moving.median()) < 0.5
   # The rewards are the unscaled ones times the recorded value.
   scaled = rewards.released(env, **params)
-  assert torch.allclose(scaled, rewards.released(env, **unscaled) * grip.release_stillness)
+  assert torch.allclose(scaled, rewards.released(env, **unscaled) * grip.release_quality)
+  quality = grip.release_quality.clone()
   # A regrasp and a calm second release do not repair the hurried first one.
   for _ in range(10):
     env.step(hold)
@@ -264,17 +205,18 @@ def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
   env.step(calm)
   assert bool((grip.release_stillness <= moving + 1e-6).all())
   assert float(grip.release_stillness.median()) < 0.5
+  assert bool((grip.release_quality <= quality + 1e-6).all())
   env.close()
 
 
 def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
-  """With release_scale_by_closeness, each opening's score is stillness x closeness to the goal
+  """At full difficulty each opening's score is stillness x closeness to the goal
   (place's kernel), and released uses the episode's lowest score."""
-  env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True, release_scale_by_closeness=True)
+  env = _env(tmp_path, dataset, num_envs=16, **{"curriculum.initial_difficulty": 1.0})
   grip = env.action_manager.get_term("gripper")
   goal = env.command_manager.get_term("release_goal")
   obj = env.scene["jenga"]
-  assert {"release_closeness", "release_quality"} <= set(env.metrics_manager.active_terms)
+  assert {"release_stillness", "release_closeness", "release_quality"} <= set(env.metrics_manager.active_terms)
   dim = env.action_manager.total_action_dim
   env.reset()
   hold = torch.zeros(env.num_envs, dim, device=DEVICE); hold[:, -1] = -1.0
@@ -295,11 +237,10 @@ def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
   env.close()
 
 
-def test_release_stillness_curriculum_blends_stillness_in_by_difficulty(tmp_path, dataset):
+def test_opening_score_blends_stillness_in_by_difficulty(tmp_path, dataset):
   """score = closeness x (1 - d x (1 - stillness)): closeness alone at d = 0, the product at d = 1."""
   for d in (0.0, 1.0):
-    env = _env(tmp_path, dataset, num_envs=16, release_scale_by_stillness=True, release_scale_by_closeness=True,
-               release_stillness_curriculum=True, **{"curriculum.initial_difficulty": d})
+    env = _env(tmp_path, dataset, num_envs=16, **{"curriculum.initial_difficulty": d})
     grip = env.action_manager.get_term("gripper")
     dim = env.action_manager.total_action_dim
     env.reset()
@@ -320,7 +261,7 @@ def test_release_stillness_curriculum_blends_stillness_in_by_difficulty(tmp_path
 
 def test_retreat_ignores_the_release_score(tmp_path, dataset):
   """retreat = lift x (placed, fingers clear, gripper open), not released x lift."""
-  env = _env(tmp_path, dataset, num_envs=8, release_scale_by_stillness=True, release_scale_by_closeness=True)
+  env = _env(tmp_path, dataset, num_envs=8)
   cfg = env.reward_manager.get_term_cfg("retreat")
   assert "stillness_action_name" not in cfg.params and "stillness_speed_scale" not in cfg.params
   dim = env.action_manager.total_action_dim
@@ -358,7 +299,7 @@ def test_retreat_distance_mode_measures_from_the_object_centre(tmp_path, dataset
 
 def test_latch_open_keeps_the_gripper_open_and_scores_one_opening(tmp_path, dataset):
   """release_latch_open: after the first open command every command reads as open."""
-  env = _env(tmp_path, dataset, num_envs=8, release_latch_open=True, release_scale_by_stillness=True)
+  env = _env(tmp_path, dataset, num_envs=8, release_latch_open=True)
   grip = env.action_manager.get_term("gripper")
   dim = env.action_manager.total_action_dim
   close = torch.zeros(env.num_envs, dim, device=DEVICE); close[:, -1] = -1.0
@@ -384,25 +325,25 @@ def test_latch_open_keeps_the_gripper_open_and_scores_one_opening(tmp_path, data
 
 
 def test_smoothness_curriculum_scales_the_penalties_by_difficulty(tmp_path, dataset):
-  values = {}
-  for d in (0.0, 1.0):
-    env = _env(tmp_path, dataset, num_envs=8, w_joint_vel=-1.0, w_action_rate=-0.5, smoothness_curriculum=True,
-               **{"curriculum.initial_difficulty": d})
+  for d in (0.0, 0.5, 1.0):
+    env = _env(tmp_path, dataset, num_envs=8, **{"curriculum.initial_difficulty": d})
     dim = env.action_manager.total_action_dim
     move = torch.zeros(env.num_envs, dim, device=DEVICE); move[:, 2] = -1.0; move[:, -1] = -1.0
     env.reset()
     for _ in range(3):
       env.step(move)
+    back = move.clone(); back[:, 2] = 1.0
+    env.step(back)
     jv, ar = (env.reward_manager.get_term_cfg(n) for n in ("joint_vel", "action_rate"))
     raw = torch.sum(env.scene["robot"].data.joint_vel[:, :6] ** 2, dim=1)
-    values[d] = (jv.func(env, **jv.params), raw, ar.params["by_difficulty"])
+    assert float(raw.min()) > 0.0
+    assert torch.allclose(jv.func(env, **jv.params), d * raw)
+    assert torch.allclose(ar.func(env, **ar.params), torch.full_like(raw, d * 4.0))  # (-1 -> 1)^2
     env.close()
-  assert torch.all(values[0.0][0] == 0.0) and values[0.0][2]
-  assert torch.allclose(values[1.0][0], values[1.0][1]) and float(values[1.0][1].min()) > 0.0
 
 
 def test_joint_vel_penalty_is_the_arm_joints_squared_speed(tmp_path, dataset):
-  env = _env(tmp_path, dataset, num_envs=8, w_joint_vel=-1.0)
+  env = _env(tmp_path, dataset, num_envs=8, **{"curriculum.initial_difficulty": 1.0})
   cfg = env.reward_manager.get_term_cfg("joint_vel")
   robot = env.scene["robot"]
   arm = cfg.params["asset_cfg"]
@@ -419,7 +360,7 @@ def test_joint_vel_penalty_is_the_arm_joints_squared_speed(tmp_path, dataset):
 
 
 def test_actor_observations_and_clipped_action_rate(tmp_path, dataset):
-  env = _env(tmp_path, dataset, num_envs=8, w_action_rate=-0.25)
+  env = _env(tmp_path, dataset, num_envs=8, **{"curriculum.initial_difficulty": 1.0})
   om = env.observation_manager
   actor, critic = om.active_terms["actor"], om.active_terms["critic"]
   assert "qpos" in actor and "object_pose" not in actor and "last_action" in actor
@@ -443,7 +384,7 @@ def test_actor_observations_and_clipped_action_rate(tmp_path, dataset):
 
 def test_released_frac_sums_the_unscaled_released_value(tmp_path, dataset):
   from tabletop_sim.tasks.release.mdp import metrics
-  env = _env(tmp_path, dataset, num_envs=8, release_scale_by_stillness=True)
+  env = _env(tmp_path, dataset, num_envs=8)
   mm = env.metrics_manager
   cfg = mm._term_cfgs[mm.active_terms.index("released_frac")]
   assert "stillness_action_name" not in cfg.params  # no opening score in the metric
@@ -457,17 +398,14 @@ def test_released_frac_sums_the_unscaled_released_value(tmp_path, dataset):
   env.close()
 
 
-def test_stillness_scaling_off_leaves_released_unchanged(tmp_path, dataset):
+def test_released_uses_the_opening_scales_and_switches_are_logged(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=4)
   params = env.reward_manager.get_term_cfg("released").params
-  assert "stillness_action_name" not in params
   # The current stillness inside released uses the task's opening scales (11 per m/s, 0.5 per rad/s).
   task = load_release_task_config(TASK)
   assert (params["stillness_speed_scale"], params["stillness_spin_scale"]) == (
     task.release_stillness_speed_scale, task.release_stillness_spin_scale)
-  assert "release_stillness" not in env.metrics_manager.active_terms
-  assert "joint_vel" not in env.reward_manager.active_terms
-  assert "action_rate" not in env.reward_manager.active_terms
+  assert {"arm_speed", "release_moving"}.isdisjoint(env.reward_manager.active_terms)
   # Gripper switches are logged even though w_gripper_switch is 0.
   assert "gripper_switches" in env.metrics_manager.active_terms
   env.close()

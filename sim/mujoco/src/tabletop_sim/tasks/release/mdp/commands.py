@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum
-from tabletop_sim.tasks.grasp.mdp.perception import GaussianPoseNoise, clipped_gaussian, perturb_pose
+from tabletop_sim.tasks.common.mdp import curriculum
+from tabletop_sim.tasks.common.mdp.perception import GaussianPoseNoise, clipped_gaussian, perturb_pose
 from tabletop_sim.tasks.release.mdp import events, placement
 
 if TYPE_CHECKING:

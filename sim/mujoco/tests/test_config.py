@@ -11,6 +11,7 @@ import torch
 from mjlab.envs import mdp as mjlab_mdp
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.scene import ConfigError, load_scene_config, load_task_config, object_spec
+from tabletop_sim.tasks.common import mdp as common_mdp
 from tabletop_sim.tasks.grasp import mdp
 from tabletop_sim.tasks.grasp.env_cfg import (
   CONFIGS_DIR,
@@ -171,7 +172,7 @@ def test_curriculum_disabled_by_default():
   assert not task.curriculum.enabled
   # Only the always-on termination counter (it changes no difficulty).
   assert list(make_grasp_env_cfg(CUBE_SCENE, STANDARD_TASK).curriculum) == [
-    mdp.termination_counts.TERM_NAME
+    common_mdp.termination_counts.TERM_NAME
   ]
 
 
@@ -185,9 +186,9 @@ def test_curriculum_config_loads():
 
 def test_curriculum_term_registered_when_enabled():
   cfg = make_grasp_env_cfg(CUBE_SCENE, CURRICULUM_TASK)
-  assert list(cfg.curriculum) == [mdp.curriculum.TERM_NAME, mdp.termination_counts.TERM_NAME]
-  term = cfg.curriculum[mdp.curriculum.TERM_NAME]
-  assert term.func is mdp.curriculum.GraspDifficultyCurriculum
+  assert list(cfg.curriculum) == [common_mdp.curriculum.TERM_NAME, common_mdp.termination_counts.TERM_NAME]
+  term = cfg.curriculum[common_mdp.curriculum.TERM_NAME]
+  assert term.func is common_mdp.curriculum.GraspDifficultyCurriculum
   assert term.params["metric_name"] == "grasped_lifted_frac"
   assert term.params["min_completed_episodes"] == 5000
   assert cfg.metrics["grasped_lifted_frac"].reduce == "sum"
@@ -314,13 +315,13 @@ def test_stiffness_damping_event_absent_when_disabled():
   [
     (
       "menagerie_wxai",
-      mdp.RandomizeKpJointDamping,
+      common_mdp.RandomizeKpJointDamping,
       (*(f"joint_{i}" for i in range(6)), "right_carriage_joint"),
       (*(f"joint_{i}" for i in range(6)), "left_carriage_joint", "right_carriage_joint"),
     ),
     (
       "trossen_wxai_base",
-      mdp.RandomizeKpActuatorKv,
+      common_mdp.RandomizeKpActuatorKv,
       (*(f"joint_{i}" for i in range(6)), "left_gripper"),
       (*(f"joint_{i}" for i in range(6)), "left_gripper"),
     ),
@@ -344,10 +345,10 @@ def test_stiffness_damping_event_per_embodiment(tmp_path, scene_dict, embodiment
 
 def test_difficulty_scale_bounds_interpolate():
   d = torch.tensor([0.0, 0.25, 0.5, 1.0])
-  lower, upper = mdp.events.difficulty_scale_bounds(d, (0.8, 1.2))
+  lower, upper = common_mdp.events.difficulty_scale_bounds(d, (0.8, 1.2))
   torch.testing.assert_close(lower, torch.tensor([1.0, 0.95, 0.9, 0.8]))
   torch.testing.assert_close(upper, torch.tensor([1.0, 1.05, 1.1, 1.2]))
-  lower, upper = mdp.events.difficulty_scale_bounds(d, (1.1, 1.5))
+  lower, upper = common_mdp.events.difficulty_scale_bounds(d, (1.1, 1.5))
   torch.testing.assert_close(lower, torch.tensor([1.0, 1.025, 1.05, 1.1]))
   torch.testing.assert_close(upper, torch.tensor([1.0, 1.125, 1.25, 1.5]))
 
@@ -355,7 +356,7 @@ def test_difficulty_scale_bounds_interpolate():
 def test_sample_difficulty_scales_respect_bounds():
   torch.manual_seed(0)
   d = torch.tensor([0.0, 0.5, 1.0]).repeat_interleave(2000)
-  s = mdp.events.sample_difficulty_scales(d, (0.8, 1.2), 7)
+  s = common_mdp.events.sample_difficulty_scales(d, (0.8, 1.2), 7)
   assert s.shape == (6000, 7)
   assert (s[:2000] == 1.0).all()
   for block, lo, hi in ((s[2000:4000], 0.9, 1.1), (s[4000:], 0.8, 1.2)):
@@ -389,7 +390,6 @@ def test_reward_terms_and_weights():
     "grasp": 0.1,
     "lift_target": 0.1,
     "stable_hold": 0.1,
-    "arm_speed": -0.01,
     "gripper_speed": 0.0,
     "joint_pos_limits": -1.0,
   })
@@ -397,10 +397,9 @@ def test_reward_terms_and_weights():
   assert cfg.rewards["reach"].params["scale"] == 5.0
   assert cfg.rewards["stable_hold"].params["lift_threshold"] == 0.01
   emb = get_embodiment(load_scene_config(CUBE_SCENE).robot.embodiment)
-  arm, gripper = cfg.rewards["arm_speed"].params, cfg.rewards["gripper_speed"].params
-  assert arm["asset_cfg"].joint_names == emb.arm_joint_names
+  gripper = cfg.rewards["gripper_speed"].params
   assert gripper["asset_cfg"].joint_names == emb.gripper_joint_names
-  assert arm["speed_threshold"] == 0.5 and gripper["speed_threshold"] == 0.5
+  assert gripper["speed_threshold"] == 0.5
   limits = cfg.rewards["joint_pos_limits"]
   assert limits.func is mjlab_mdp.joint_pos_limits
   assert limits.params["asset_cfg"].joint_names == emb.arm_joint_names
@@ -455,6 +454,9 @@ def test_mean_hold_score_reuses_stable_hold_reward():
     "stable_angular_vel_tol",
     "arm_joint_vel_tol",
     "gripper_joint_vel_tol",
+    "w_arm_speed",
+    "arm_speed_threshold",
+    "smooth_relative_v2",
   ],
 )
 def test_removed_keys_rejected(tmp_path, task_dict, key):
@@ -463,17 +465,15 @@ def test_removed_keys_rejected(tmp_path, task_dict, key):
     load_task_config(_write(tmp_path, task_dict))
 
 
-def test_speed_thresholds_independent(tmp_path, task_dict):
-  task_dict.update(arm_speed_threshold=1.25, gripper_speed_threshold=0.02, w_gripper_speed=-0.3)
+def test_gripper_speed_threshold(tmp_path, task_dict):
+  task_dict.update(gripper_speed_threshold=0.02, w_gripper_speed=-0.3)
   task = load_task_config(_write(tmp_path, task_dict))
   cfg = make_grasp_env_cfg_from_configs(load_scene_config(CUBE_SCENE), task)
-  assert cfg.rewards["arm_speed"].params["speed_threshold"] == 1.25
   assert cfg.rewards["gripper_speed"].params["speed_threshold"] == 0.02
-  assert cfg.rewards["arm_speed"].weight == pytest.approx(-0.01)
   assert cfg.rewards["gripper_speed"].weight == pytest.approx(-0.03)
 
 
-@pytest.mark.parametrize("key", ["arm_speed_threshold", "gripper_speed_threshold"])
+@pytest.mark.parametrize("key", ["gripper_speed_threshold"])
 @pytest.mark.parametrize("value", [-0.1, math.inf, math.nan])
 def test_bad_speed_thresholds_rejected(tmp_path, task_dict, key, value):
   task_dict[key] = value
@@ -481,7 +481,7 @@ def test_bad_speed_thresholds_rejected(tmp_path, task_dict, key, value):
     load_task_config(_write(tmp_path, task_dict))
 
 
-@pytest.mark.parametrize("key", ["w_arm_speed", "w_gripper_speed", "w_joint_pos_limits"])
+@pytest.mark.parametrize("key", ["w_gripper_speed", "w_joint_pos_limits", "w_joint_vel", "w_action_rate"])
 @pytest.mark.parametrize("value", [0.1, -math.inf, math.nan])
 def test_bad_penalty_weights_rejected(tmp_path, task_dict, key, value):
   task_dict[key] = value
@@ -514,33 +514,26 @@ def test_checked_in_tasks_list_every_option(task_path):
   assert _keys(written) == _keys(asdict(load_task_config(task_path)))
 
 
-@pytest.mark.parametrize(
-  ("override", "match"),
-  [
-    ({"w_joint_vel": -0.5}, "needs smooth_relative_v2"),
-    ({"w_action_rate": -0.5}, "needs smooth_relative_v2"),
-    ({"smooth_relative_v2": True, "w_action_rate": 0.5}, "nonpositive"),
-  ],
-)
-def test_smooth_relative_v2_weights_need_the_switch(tmp_path, task_dict, override, match):
-  task_dict.update(override)
-  with pytest.raises(ConfigError, match=match):
-    load_task_config(_write(tmp_path, task_dict))
-
-
-def test_smooth_relative_v2_penalties_need_the_curriculum(tmp_path, task_dict):
-  task_dict.update(smooth_relative_v2=True, w_joint_vel=-0.5)
+@pytest.mark.parametrize("key", ["w_joint_vel", "w_action_rate"])
+def test_smoothness_penalties_need_the_curriculum(tmp_path, task_dict, key):
+  """They are scaled by the curriculum difficulty, so without it they would silently be 0."""
   task_dict["curriculum"]["enabled"] = False
-  with pytest.raises(ConfigError, match="curriculum"):
+  task_dict.update({"w_joint_vel": 0.0, "w_action_rate": 0.0})
+  load_task_config(_write(tmp_path, task_dict))
+  task_dict[key] = -0.5
+  with pytest.raises(ConfigError, match="need curriculum.enabled"):
     load_task_config(_write(tmp_path, task_dict))
 
 
-def test_tape_v2_task_is_the_tape_task_with_the_v2_batch():
-  tasks = CONFIGS_DIR / "grasp" / "tasks" / "tape"
-  off = json.loads((tasks / "grasp_tape_10hz.json").read_text())
-  on = json.loads((tasks / "grasp_tape_10hz_v2.json").read_text())
-  changed = {"smooth_relative_v2": True, "w_arm_speed": 0.0, "w_joint_vel": -0.5, "w_action_rate": -0.5}
-  assert {k: on[k] for k in changed} == changed
-  assert {**off, **changed} == on
-  assert not load_task_config(tasks / "grasp_tape_10hz.json").smooth_relative_v2
-  assert load_task_config(tasks / "grasp_tape_10hz_v2.json").smooth_relative_v2
+@pytest.mark.parametrize("task_path", GRASP_TASKS, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_checked_in_tasks_use_the_same_smoothness_weights(task_path):
+  task = load_task_config(task_path)
+  assert (task.w_joint_vel, task.w_action_rate) == (-0.5, -0.5)
+
+
+def test_release_imports_nothing_from_grasp():
+  """Code both tasks use belongs in tasks/common."""
+  tasks = Path(common_mdp.__file__).parents[2]
+  for package, other in (("release", "grasp"), ("common", "grasp"), ("common", "release"), ("grasp", "release")):
+    for path in (tasks / package).rglob("*.py"):
+      assert f"tabletop_sim.tasks.{other}" not in path.read_text(encoding="utf-8"), path

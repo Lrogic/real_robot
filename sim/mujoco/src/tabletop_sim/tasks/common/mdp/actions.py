@@ -23,7 +23,7 @@ import torch
 from mjlab.envs.mdp.actions import DifferentialIKAction, DifferentialIKActionCfg
 from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 from mjlab.utils.lab_api.math import apply_delta_pose
-from tabletop_sim.tasks.grasp.mdp.action_hold import ActionHold
+from tabletop_sim.tasks.common.mdp.action_hold import ActionHold
 
 if TYPE_CHECKING:
   from mjlab.entity import Entity

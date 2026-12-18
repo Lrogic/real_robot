@@ -22,13 +22,15 @@ from tabletop_sim.scene import (
   object_spec,
 )
 from tabletop_sim.scene.builder import BalancedRandomAssignment, SizeVariantEntityCfg, _box_mesh
+from tabletop_sim.tasks.common.mdp import object_size
+from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.grasp import mdp
 from tabletop_sim.tasks.grasp.env_cfg import (
   CONFIGS_DIR,
   make_grasp_env_cfg,
   make_grasp_env_cfg_from_configs,
 )
-from tabletop_sim.tasks.grasp.mdp import object_size, task_state
+from tabletop_sim.tasks.grasp.mdp import task_state
 from task_files import CUBE_SCENE, JENGA_SCENE, task_file
 
 STANDARD_TASK = task_file("standard")
@@ -565,7 +567,7 @@ def _scripted_grasp(env, steps=120):
   goal = task_state.goal(env, "grasp")
   tcp = env.reward_manager.get_term_cfg("reach").params["tcp_cfg"]
   for i in range(steps):
-    o, t = obj.data.root_link_pos_w, task_state.tcp_pose_w(env, tcp)[0]
+    o, t = obj.data.root_link_pos_w, common_state.tcp_pose_w(env, tcp)[0]
     if i < 30:
       target, grip = o + torch.tensor([0, 0, 0.06], device=DEVICE), 1.0
     elif i < 50:
@@ -602,7 +604,7 @@ def test_resting_and_grasp_contact(variant_env):
   env.reset()
   _scripted_grasp(env)
   grasp = env.reward_manager.get_term_cfg("grasp").params
-  assert task_state.is_grasped(env, **grasp).all()
+  assert common_state.is_grasped(env, **grasp).all()
   object_cfg = env.reward_manager.get_term_cfg("stable_hold").params["object_cfg"]
   assert (mdp.metrics.lift_height(env, "grasp", object_cfg) > 0.015).all()
 

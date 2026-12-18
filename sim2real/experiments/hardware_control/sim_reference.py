@@ -51,14 +51,16 @@ def task_without_randomization(task):
         object_pose_noise=replace(noise, persistent_bias=replace(noise.persistent_bias, enabled=False),
                                   per_step=replace(noise.per_step, enabled=False)),
     )
-    return replace(task, domain_randomization=dr, curriculum=replace(task.curriculum, enabled=False))
+    # The smoothness penalties are scaled by the curriculum, so they are refused without it.
+    return replace(task, domain_randomization=dr, curriculum=replace(task.curriculum, enabled=False),
+                   w_joint_vel=0.0, w_action_rate=0.0)
 
 
 def build_training_env(cfg: dict, device: str):
     from mjlab.envs import ManagerBasedRlEnv
     from tabletop_sim.scene import load_scene_config, load_task_config
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
-    from tabletop_sim.tasks.grasp.mdp.actions import ClippedDifferentialIKAction
+    from tabletop_sim.tasks.common.mdp.actions import ClippedDifferentialIKAction
 
     scene = load_scene_config(cfg["training"]["scene"])
     task = task_without_randomization(load_task_config(cfg["training"]["task"]))

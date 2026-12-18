@@ -63,11 +63,13 @@ from mjlab.utils.lab_api.math import (
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.scene import load_scene_config, load_task_config
 from tabletop_sim.scene.release_config import load_release_task_config
+from tabletop_sim.tasks.common import env_cfg as common_cfg
+from tabletop_sim.tasks.common.mdp import object_size, task_state
 from tabletop_sim.tasks.grasp import env_cfg as grasp_cfg
-from tabletop_sim.tasks.grasp.mdp import object_size, rewards, task_state
+from tabletop_sim.tasks.grasp.mdp import rewards
 from tabletop_sim.tasks.grasp.rl_cfg import grasp_ppo_runner_cfg
 from tabletop_sim.tasks.release import starts as starts_io
-from tabletop_sim.tasks.release.env_cfg import DEFAULT_SCENE, DEFAULT_TASK, robot_contact_sensor
+from tabletop_sim.tasks.release.env_cfg import DEFAULT_SCENE, DEFAULT_TASK, contact_sensor_name
 from tabletop_sim.tasks.release.mdp import placement
 
 GRASP, LIFT, PLACED, ACROSS, DOWN, NOISE, SETTLE = range(7)
@@ -143,7 +145,7 @@ class Generator:
     have = {s.name for s in cfg.scene.sensors}
     cfg.scene.sensors = (
       *cfg.scene.sensors,
-      *(s for s in (robot_contact_sensor(self.emb, t, dec) for t in (surface, *self.supports))
+      *(s for s in (common_cfg.robot_contact_sensor(contact_sensor_name(t), self.emb, t, dec) for t in (surface, *self.supports))
         if s.name not in have),
       *(object_contact_sensor(self.obj, t, dec) for t in (surface, *self.supports)),
     )
@@ -156,8 +158,8 @@ class Generator:
 
   def _setup_handles(self) -> None:
     env, emb = self.env, self.emb
-    ent = grasp_cfg._Entities(emb, self.obj)
-    self.hold_params = ent.hold_params(self.grasp_task)
+    ent = common_cfg.Entities(emb, self.obj)
+    self.hold_params = grasp_cfg.hold_params(self.grasp_task, ent)
     self.grasp_params = ent.grasp_params(self.grasp_task)
     self.arm_cfg = ent.arm()
     self.tcp_cfg = ent.tcp()

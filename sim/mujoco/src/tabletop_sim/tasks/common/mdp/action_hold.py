@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum
+from tabletop_sim.tasks.common.mdp import curriculum
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv

@@ -5,7 +5,7 @@ evaluation window, and each env's *episode* difficulty, captured when its
 episode starts and kept until it ends. Randomization, observation-noise and
 reward terms read it through :func:`episode_difficulty`::
 
-  from tabletop_sim.tasks.grasp.mdp import curriculum
+  from tabletop_sim.tasks.common.mdp import curriculum
   d = curriculum.episode_difficulty(env, env_ids)  # (len(env_ids),) in [0, 1]
 
 With the curriculum disabled every episode difficulty is 0.

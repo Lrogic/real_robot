@@ -19,10 +19,10 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from tabletop_sim.tasks.grasp.mdp.actions import GripperAction, GripperActionCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum
+from tabletop_sim.tasks.common.mdp.actions import GripperAction, GripperActionCfg
+from tabletop_sim.tasks.common.mdp import curriculum
 from tabletop_sim.tasks.release.mdp import placement
-from tabletop_sim.tasks.grasp.mdp.task_state import stillness_from_speeds
+from tabletop_sim.tasks.common.mdp.task_state import stillness_from_speeds
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -30,19 +30,16 @@ if TYPE_CHECKING:
 
 @dataclass(kw_only=True)
 class HeldGripperActionCfg(GripperActionCfg):
-  stillness_object: str | None = None
-  """When set, record the lowest stillness of that object over the steps whose command
-  switches to open (``HeldGripperAction.release_stillness``)."""
+  stillness_object: str
+  """Every step whose command switches to open is scored by this object's stillness and its
+  closeness to the goal (``HeldGripperAction``)."""
   stillness_speed_scale: float = 11.0
   stillness_spin_scale: float = 0.5
-  closeness_command: str | None = None
-  """When set (with ``stillness_object``), also score each opening by the object's closeness
-  to that command's goal (``ReleaseGoalCommand``): 1 - tanh(pos_scale * d_pos + rot_scale * d_rot),
-  ``place``'s kernel."""
+  closeness_command: str
+  """The goal (``ReleaseGoalCommand``). Closeness is 1 - tanh(pos_scale * d_pos + rot_scale *
+  d_rot), ``place``'s kernel."""
   closeness_pos_scale: float = 30.0
   closeness_rot_scale: float = 2.0
-  stillness_by_difficulty: bool = False
-  """Score = closeness x (1 - d x (1 - stillness)), d the episode's curriculum difficulty."""
   latch_open: bool = False
   """Binary mode: once a command opens the gripper, it stays open for the rest of the episode."""
 
@@ -63,15 +60,14 @@ class HeldGripperAction(GripperAction):
   marks the command as already given, so a first "close" keeps squeezing and
   a first "open" counts as a switch.
 
-  With ``stillness_object`` set, every step whose command switches to open is
-  scored when the command is processed (the state the policy acted on):
-  stillness (blended in by curriculum difficulty with ``stillness_by_difficulty``),
-  times closeness to the goal with ``closeness_command``. Per
-  env, ``release_quality`` keeps the lowest score over the episode's openings
-  (the reward uses it); ``release_stillness`` and ``release_closeness`` keep the
-  lowest of each factor, for logging. All are 1 at the start of an episode.
-  Keeping the minimum means one hurried or misplaced opening caps the episode:
-  closing and reopening well later does not undo it."""
+  Every step whose command switches to open is scored when the command is
+  processed (the state the policy acted on): closeness x (1 - d x (1 - stillness)),
+  d the episode's curriculum difficulty, so stillness counts more as the
+  curriculum advances. Per env, ``release_quality`` keeps the lowest score over
+  the episode's openings (the reward uses it); ``release_stillness`` and
+  ``release_closeness`` keep the lowest of each factor, for logging. All are 1
+  at the start of an episode. Keeping the minimum means one hurried or misplaced
+  opening caps the episode: closing and reopening well later does not undo it."""
 
   cfg: HeldGripperActionCfg
 
@@ -80,7 +76,7 @@ class HeldGripperAction(GripperAction):
     self.release_stillness = torch.ones(self.num_envs, device=self.device)
     self.release_closeness = torch.ones(self.num_envs, device=self.device)
     self.release_quality = torch.ones(self.num_envs, device=self.device)
-    self._stillness_object = env.scene[cfg.stillness_object] if cfg.stillness_object else None
+    self._stillness_object = env.scene[cfg.stillness_object]
     self._env = env
     self.latched = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
     """latch_open: the gripper was commanded open this episode, so it stays open."""
@@ -92,8 +88,6 @@ class HeldGripperAction(GripperAction):
     if self.cfg.latch_open:
       middle = 0.5 * (self.cfg.open_pos + self.cfg.closed_pos)
       self.latched |= (self._target[:, 0] - middle) * (self.cfg.open_pos - self.cfg.closed_pos) > 0
-    if self._stillness_object is None:
-      return
     middle = 0.5 * (self.cfg.open_pos + self.cfg.closed_pos)
     toward_open = (self._target[:, 0] - middle) * (self.cfg.open_pos - self.cfg.closed_pos) > 0
     opened = self.switched & toward_open
@@ -102,17 +96,12 @@ class HeldGripperAction(GripperAction):
       lin = torch.linalg.norm(data.root_link_lin_vel_w, dim=-1)
       ang = torch.linalg.norm(data.root_link_ang_vel_w, dim=-1)
       s = stillness_from_speeds(lin, ang, self.cfg.stillness_speed_scale, self.cfg.stillness_spin_scale)
-      c = torch.ones_like(s)
-      if self.cfg.closeness_command is not None:
-        goal = self._env.command_manager.get_term(self.cfg.closeness_command)
-        d_pos = torch.linalg.norm(data.root_link_pos_w - goal.goal_pos, dim=-1)  # type: ignore[attr-defined]
-        d_rot = placement.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
-        c = 1.0 - torch.tanh(self.cfg.closeness_pos_scale * d_pos + self.cfg.closeness_rot_scale * d_rot)
-      s_term = s
-      if self.cfg.stillness_by_difficulty:
-        d = curriculum.episode_difficulty(self._env)
-        s_term = 1.0 - d * (1.0 - s)
-      for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, s_term * c)):
+      goal = self._env.command_manager.get_term(self.cfg.closeness_command)
+      d_pos = torch.linalg.norm(data.root_link_pos_w - goal.goal_pos, dim=-1)  # type: ignore[attr-defined]
+      d_rot = placement.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
+      c = 1.0 - torch.tanh(self.cfg.closeness_pos_scale * d_pos + self.cfg.closeness_rot_scale * d_rot)
+      quality = c * (1.0 - curriculum.episode_difficulty(self._env) * (1.0 - s))
+      for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, quality)):
         buf[:] = torch.where(opened, torch.minimum(v, buf), buf)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:

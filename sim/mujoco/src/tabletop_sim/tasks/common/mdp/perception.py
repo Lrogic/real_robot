@@ -16,12 +16,12 @@ import torch
 
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 from mjlab.utils.lab_api.math import normalize, quat_apply, quat_mul
-from tabletop_sim.tasks.grasp.mdp import curriculum
+from tabletop_sim.tasks.common.mdp import curriculum
 
 if TYPE_CHECKING:
   from mjlab.entity import Entity
   from mjlab.envs import ManagerBasedRlEnv
-  from tabletop_sim.tasks.grasp.mdp.pose_history import ObjectPoseHistory
+  from tabletop_sim.tasks.common.mdp.pose_history import ObjectPoseHistory
 
 StandardNormal = Callable[[tuple[int, ...]], torch.Tensor]
 

@@ -13,12 +13,12 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 from tabletop_sim.scene import ConfigError, load_scene_config, object_spec
 from tabletop_sim.scene.builder import _box_mesh
-from tabletop_sim.tasks.grasp.env_cfg import (
+from tabletop_sim.tasks.common.env_cfg import (
   NCONMAX_PER_EXTRA_GEOM,
   NJMAX_PER_EXTRA_GEOM,
   contact_budgets,
-  make_grasp_env_cfg,
 )
+from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
 from task_files import CUBE_SCENE, task_file
 
 SIZE_TASK = task_file("size_variants")

@@ -901,6 +901,17 @@ class CurriculumConfig:
     return cls(**kwargs)
 
 
+def check_smoothness_curriculum(
+  w_joint_vel: float, w_action_rate: float, curriculum: CurriculumConfig
+) -> None:
+  """Both penalties are scaled by the curriculum difficulty, which is 0 without a curriculum."""
+  if (w_joint_vel or w_action_rate) and not curriculum.enabled:
+    raise ConfigError(
+      "task.w_joint_vel and task.w_action_rate need curriculum.enabled: they are scaled by "
+      "the curriculum difficulty, which is 0 without it"
+    )
+
+
 @dataclass(frozen=True)
 class TaskConfig:
   """Reward, metric and observation parameters of the grasp-lift-hold task."""
@@ -914,14 +925,9 @@ class TaskConfig:
   lift_target_scale: float = 30.0
   w_lift_target: float = 1.0
   w_hold: float = 1.0
-  arm_speed_threshold: float = 0.5
-  """Per-joint arm speed (rad/s) above which the arm speed penalty applies.
-  A tuning value, not a hardware limit."""
   gripper_speed_threshold: float = 0.5
   """Per-joint gripper carriage speed (m/s) above which the gripper speed
   penalty applies. A tuning value, not a hardware limit."""
-  w_arm_speed: float = -0.1
-  """Arm speed penalty weight (nonpositive)."""
   w_gripper_speed: float = 0.0
   """Gripper speed penalty weight (nonpositive)."""
   w_joint_pos_limits: float = -10.0
@@ -939,22 +945,16 @@ class TaskConfig:
   whose open/close command differs from the previous step's; an episode's
   first command and held steps do not count. 0 disables it, together with the
   ``gripper_switches`` metric (switches per episode)."""
-  smooth_relative_v2: bool = False
-  """The batch of observation and smoothness changes first made for the release task:
-  - Actor and critic observe ``tcp_to_obj_pose`` (TCP to object: position and relative
-    rotation, base axes) instead of ``tcp_to_obj_pos`` (position only).
-  - The actor no longer observes ``object_pose`` (``ee_pose`` and ``tcp_to_obj_pose`` carry
-    it); the critic keeps the true one.
-  - Actor and critic observe ``last_action``: the previous arm action, clipped to [-1, 1].
-  - ``w_joint_vel`` and ``w_action_rate`` apply, multiplied by the episode's curriculum
-    difficulty (they start at 0); without this switch they must be 0.
-  ``w_arm_speed`` is not touched: set it to 0 to drop that penalty."""
   w_joint_vel: float = 0.0
   """Weight (nonpositive) of the sum of squared arm joint velocities (rad/s)^2, every step,
-  times the curriculum difficulty. Needs ``smooth_relative_v2``."""
+  times the episode's curriculum difficulty: the penalty starts at 0 and reaches full weight
+  with the curriculum, so a nonzero weight needs ``curriculum.enabled``. 0 leaves the term out."""
   w_action_rate: float = 0.0
-  """Weight (nonpositive) of the sum over the six arm actions of (a_t - a_{t-1})^2, both clipped
-  to [-1, 1], times the curriculum difficulty. Needs ``smooth_relative_v2``."""
+  """Weight (nonpositive) of the change in the arm actions from the previous control step,
+  both clipped to [-1, 1] as the action term applies them: sum over the six arm actions of
+  (a_t - a_{t-1})^2, up to 24, times the curriculum difficulty as ``w_joint_vel``. Penalizes
+  reversals and jumps, not steady motion; the gripper action is left out. The policy sees
+  a_{t-1} through the ``last_action`` observation. 0 leaves the term out."""
   reward_normalization: float = 10.0
   include_is_grasped_obs: bool = True
   """Adds ``is_grasped`` to the critic observations (never the actor)."""
@@ -990,12 +990,12 @@ class TaskConfig:
     return round(exact)
 
   def __post_init__(self) -> None:
-    for name in ("arm_speed_threshold", "gripper_speed_threshold"):
-      value = getattr(self, name)
-      if not (math.isfinite(value) and value >= 0):
-        raise ConfigError(f"task.{name} must be finite and nonnegative, got {value}")
+    threshold = self.gripper_speed_threshold
+    if not (math.isfinite(threshold) and threshold >= 0):
+      raise ConfigError(
+        f"task.gripper_speed_threshold must be finite and nonnegative, got {threshold}"
+      )
     for name in (
-      "w_arm_speed",
       "w_gripper_speed",
       "w_joint_pos_limits",
       "w_table_contact",
@@ -1006,14 +1006,7 @@ class TaskConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value <= 0):
         raise ConfigError(f"task.{name} must be finite and nonpositive, got {value}")
-    for name in ("w_joint_vel", "w_action_rate"):
-      if getattr(self, name) != 0 and not self.smooth_relative_v2:
-        raise ConfigError(f"task.{name} needs smooth_relative_v2 (it is part of that batch of changes)")
-    if self.smooth_relative_v2 and (self.w_joint_vel or self.w_action_rate) and not self.curriculum.enabled:
-      raise ConfigError(
-        "task.smooth_relative_v2 scales w_joint_vel and w_action_rate by the curriculum difficulty, "
-        "which is 0 without curriculum.enabled"
-      )
+    check_smoothness_curriculum(self.w_joint_vel, self.w_action_rate, self.curriculum)
 
   @classmethod
   def from_dict(cls, data: dict[str, Any]) -> TaskConfig:

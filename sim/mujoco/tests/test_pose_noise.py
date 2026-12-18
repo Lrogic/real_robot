@@ -19,18 +19,21 @@ from mjlab.utils.lab_api.math import (
   quat_mul,
 )
 from tabletop_sim.scene import ConfigError, ObjectPoseNoiseConfig, load_scene_config, load_task_config
-from tabletop_sim.tasks.grasp import mdp
-from tabletop_sim.tasks.grasp.env_cfg import (
-  CONFIGS_DIR,
-  PERCEPTION_NAME,
-  make_grasp_env_cfg,
-)
-from tabletop_sim.tasks.grasp.mdp import curriculum, object_size, task_state
-from tabletop_sim.tasks.grasp.mdp.perception import (
+from tabletop_sim.tasks.common import mdp as common_mdp
+from tabletop_sim.tasks.common.env_cfg import PERCEPTION_NAME
+from tabletop_sim.tasks.common.mdp import curriculum, object_size
+from tabletop_sim.tasks.common.mdp import task_state as common_state
+from tabletop_sim.tasks.common.mdp.perception import (
   clipped_gaussian,
   perturb_pose,
   quat_from_rotvec,
 )
+from tabletop_sim.tasks.grasp import mdp
+from tabletop_sim.tasks.grasp.env_cfg import (
+  CONFIGS_DIR,
+  make_grasp_env_cfg,
+)
+from tabletop_sim.tasks.grasp.mdp import task_state
 from task_files import CUBE_SCENE, JENGA_SCENE, task_file
 
 STANDARD_TASK = task_file("standard")
@@ -43,10 +46,22 @@ needs_jenga = pytest.mark.skipif(
   not load_scene_config(JENGA_SCENE).manipulated.asset_path.exists(), reason="jenga mesh missing"
 )
 
-# Actor/critic columns: object_pose, tcp_to_obj_pos, obj_to_goal_pos.
-EE = slice(16, 19)
-OBJ_POS, OBJ_QUAT, TCP_TO_OBJ, OBJ_TO_GOAL = slice(24, 27), slice(27, 31), slice(31, 34), slice(34, 37)
-OBJECT_COLS = slice(24, 37)
+# Columns. The actor has no object_pose: _actor_object_pose rebuilds it.
+EE, EE_QUAT = slice(16, 19), slice(19, 23)  # both groups
+TCP_TO_OBJ, TCP_TO_OBJ_QUAT, OBJ_TO_GOAL = slice(24, 27), slice(27, 31), slice(31, 34)  # actor
+OBJ_POS, OBJ_QUAT = slice(24, 27), slice(27, 31)  # critic
+
+
+def _as_actor(critic):
+  """The critic's columns for the actor's terms: without object_pose and is_grasped."""
+  return torch.cat((critic[:, :24], critic[:, 31:41], critic[:, 42:]), dim=-1)
+
+
+def _actor_object_pose(actor):
+  """The object pose the actor sees, from ee_pose and tcp_to_obj_pose (base frame)."""
+  return actor[:, EE] + actor[:, TCP_TO_OBJ], quat_mul(actor[:, TCP_TO_OBJ_QUAT], actor[:, EE_QUAT])
+
+
 LIFT = 0.03
 STEP_T, STEP_R = 0.01, math.radians(5.0)
 BIAS_T, BIAS_R = 0.0005, math.radians(0.1)
@@ -111,13 +126,13 @@ def _zero_action(env):
   return torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=DEVICE)
 
 
-def _term(env) -> mdp.PerceivedObjectPose:
-  return task_state.perception(env, PERCEPTION_NAME)
+def _term(env) -> common_mdp.PerceivedObjectPose:
+  return common_state.perception(env, PERCEPTION_NAME)
 
 
 def _true_pose_b(env):
-  pos_w, quat_w = task_state.object_pose_w(env, SceneEntityCfg("cube"))
-  pose = task_state.root_relative_pose(env, "robot", pos_w, quat_w)
+  pos_w, quat_w = common_state.object_pose_w(env, SceneEntityCfg("cube"))
+  pose = common_state.root_relative_pose(env, "robot", pos_w, quat_w)
   return pose[:, :3], pose[:, 3:]
 
 
@@ -127,7 +142,7 @@ def _base(env):
 
 
 def _to_base_vec(env, vec_w):
-  return task_state.root_relative_vec(env, "robot", vec_w)
+  return common_state.root_relative_vec(env, "robot", vec_w)
 
 
 def _same_rotation(q1, q2, atol=1e-5):
@@ -170,12 +185,12 @@ def test_root_relative_pose_quaternion_has_nonnegative_w():
   root = torch.cat((torch.randn(n, 3), base_q), dim=-1)
   env = SimpleNamespace(scene={"robot": SimpleNamespace(data=SimpleNamespace(root_link_pose_w=root))})
   quat_w = torch.nn.functional.normalize(torch.randn(n, 4), dim=-1)
-  pose = task_state.root_relative_pose(env, "robot", torch.randn(n, 3), quat_w)
+  pose = common_state.root_relative_pose(env, "robot", torch.randn(n, 3), quat_w)
   q_b = pose[:, 3:]
   assert (q_b[:, 0] >= 0).all()
   _same_rotation(q_b, quat_mul(quat_inv(base_q), quat_w))
   # Either sign of the same world rotation gives the same observation.
-  torch.testing.assert_close(task_state.root_relative_pose(env, "robot", torch.zeros(n, 3), -quat_w)[:, 3:], q_b)
+  torch.testing.assert_close(common_state.root_relative_pose(env, "robot", torch.zeros(n, 3), -quat_w)[:, 3:], q_b)
 
 
 def test_clipped_gaussian():
@@ -271,15 +286,14 @@ def test_config_rejects(tmp_path, override, match):
 
 def test_observation_wiring_and_lift_tolerance():
   cfg = make_grasp_env_cfg(JENGA_SCENE, FRICTION_TASK)
-  obs = mdp.observations
+  obs, common_obs = mdp.observations, common_mdp.observations
   actor, critic = cfg.observations["actor"], cfg.observations["critic"]
-  assert actor.terms["object_pose"].func is obs.perceived_object_pose
-  assert actor.terms["tcp_to_obj_pos"].func is obs.perceived_tcp_to_obj_pos
+  assert actor.terms["tcp_to_obj_pose"].func is common_obs.perceived_tcp_to_obj_pose
   assert actor.terms["obj_to_goal_pos"].func is obs.perceived_obj_to_goal_pos
-  assert critic.terms["object_pose"].func is obs.object_pose
-  assert critic.terms["tcp_to_obj_pos"].func is obs.tcp_to_obj_pos
+  assert critic.terms["object_pose"].func is common_obs.object_pose
+  assert critic.terms["tcp_to_obj_pose"].func is common_obs.tcp_to_obj_pose
   assert critic.terms["obj_to_goal_pos"].func is obs.obj_to_goal_pos
-  assert list(actor.terms) == [t for t in critic.terms if t != "is_grasped"]
+  assert list(actor.terms) == [t for t in critic.terms if t not in ("object_pose", "is_grasped")]
   for group in (actor, critic):
     assert not group.enable_corruption and not group.history_length
     assert all(t.noise is None and t.history_length == 0 for t in group.terms.values())
@@ -303,7 +317,7 @@ def test_clean_when_disabled_or_zero_difficulty(tmp_path, noise, d):
     _set_difficulty(env, d)
     obs, _ = env.reset()
     for _ in range(4):
-      assert torch.equal(obs["actor"], obs["critic"][:, :37])
+      assert torch.equal(obs["actor"], _as_actor(obs["critic"]))
       term, goal = _term(env), task_state.goal(env, "grasp")
       assert torch.equal(term.actor_target_pos, goal.target_pos)
       assert torch.equal(term.pos_w, env.scene["cube"].data.root_link_pos_w)
@@ -345,10 +359,11 @@ def test_injected_samples_frames_and_actor_goal(tmp_path):
     # The first observation already carries both sources, in base axes.
     true_p, true_q = _true_pose_b(env)
     actor = obs["actor"]
-    torch.testing.assert_close(actor[:, OBJ_POS] - true_p, (b_p + e_p).expand(2, 3), atol=1e-6, rtol=0)
+    obj_pos, obj_quat = _actor_object_pose(actor)
+    torch.testing.assert_close(obj_pos - true_p, (b_p + e_p).expand(2, 3), atol=1e-6, rtol=0)
     rot = quat_mul(quat_from_rotvec(e_r), quat_from_rotvec(b_r)).expand(2, 4)
-    _same_rotation(actor[:, OBJ_QUAT], quat_mul(rot, true_q))
-    torch.testing.assert_close(torch.linalg.norm(actor[:, OBJ_QUAT], dim=-1), torch.ones(2, device=DEVICE))
+    _same_rotation(obj_quat, quat_mul(rot, true_q))
+    torch.testing.assert_close(torch.linalg.norm(actor[:, TCP_TO_OBJ_QUAT], dim=-1), torch.ones(2, device=DEVICE))
 
     # Actor goal from that same corrupted pose; clean goal from the true pose.
     goal = task_state.goal(env, "grasp")
@@ -373,11 +388,12 @@ def test_injected_samples_frames_and_actor_goal(tmp_path):
     assert torch.equal(term.actor_target_pos, actor_goal)
     true_p, true_q = _true_pose_b(env)
     actor = obs["actor"]
-    torch.testing.assert_close(actor[:, OBJ_POS] - true_p, (b_p + e2_p).expand(2, 3), atol=1e-6, rtol=0)
+    obj_pos, obj_quat = _actor_object_pose(actor)
+    torch.testing.assert_close(obj_pos - true_p, (b_p + e2_p).expand(2, 3), atol=1e-6, rtol=0)
     rot = quat_mul(quat_from_rotvec(e2_r), quat_from_rotvec(b_r)).expand(2, 4)
-    _same_rotation(actor[:, OBJ_QUAT], quat_mul(rot, true_q))
+    _same_rotation(obj_quat, quat_mul(rot, true_q))
     goal_b = _to_base_vec(env, actor_goal - root_p)
-    torch.testing.assert_close(actor[:, OBJ_POS] + actor[:, OBJ_TO_GOAL], goal_b, atol=1e-6, rtol=0)
+    torch.testing.assert_close(obj_pos + actor[:, OBJ_TO_GOAL], goal_b, atol=1e-6, rtol=0)
   finally:
     env.close()
 
@@ -432,8 +448,9 @@ def test_bias_fixed_noise_changes_and_reads_consistent(tmp_path):
       assert torch.equal(again["actor"], obs["actor"])
       assert torch.equal(env.get_observations()["actor"], obs["actor"])
       a = obs["actor"]
-      torch.testing.assert_close(a[:, OBJ_POS] - a[:, EE], a[:, TCP_TO_OBJ], atol=1e-6, rtol=0)
-      torch.testing.assert_close(a[:, OBJ_POS] + a[:, OBJ_TO_GOAL], goal_b, atol=1e-6, rtol=0)
+      obj_pos, _ = _actor_object_pose(a)
+      torch.testing.assert_close(obj_pos, _actor_obj_pos_b(env), atol=1e-6, rtol=0)
+      torch.testing.assert_close(obj_pos + a[:, OBJ_TO_GOAL], goal_b, atol=1e-6, rtol=0)
       assert torch.equal(t.bias_pos_b, bias[0]) and torch.equal(t.bias_rotvec_b, bias[1])
       assert torch.equal(t.actor_target_pos, goal)
       noise = torch.cat((t.noise_pos_b, t.noise_rotvec_b), dim=1).clone()
@@ -458,7 +475,7 @@ def test_critic_rewards_metrics_and_sim_stay_clean(tmp_path):
       critic, actor = obs["critic"], obs["actor"]
       true_p, true_q = _true_pose_b(env)
       assert torch.equal(critic[:, OBJ_POS], true_p) and torch.equal(critic[:, OBJ_QUAT], true_q)
-      assert (actor[:, OBJECT_COLS] != critic[:, OBJECT_COLS]).any(dim=1).all()
+      assert (actor[:, 24:34] != _as_actor(critic)[:, 24:34]).any(dim=1).all()
       assert torch.equal(actor[:, :24], critic[:, :24])  # joints, gripper, FK stay clean
       goal = task_state.goal(env, "grasp")
       torch.testing.assert_close(
@@ -504,11 +521,10 @@ def test_orientation_only_bias_keeps_position(tmp_path):
     _set_difficulty(env, 1.0)
     obs, _ = env.reset()
     for _ in range(3):
-      a, c = obs["actor"], obs["critic"]
-      assert torch.equal(a[:, OBJ_POS], c[:, OBJ_POS])
+      a, c = obs["actor"], _as_actor(obs["critic"])
       assert torch.equal(a[:, TCP_TO_OBJ], c[:, TCP_TO_OBJ])
       assert torch.equal(a[:, OBJ_TO_GOAL], c[:, OBJ_TO_GOAL])
-      assert (a[:, OBJ_QUAT] != c[:, OBJ_QUAT]).any(dim=1).all()
+      assert (a[:, TCP_TO_OBJ_QUAT] != c[:, TCP_TO_OBJ_QUAT]).any(dim=1).all()
       obs, *_ = env.step(_zero_action(env))
   finally:
     env.close()
@@ -543,7 +559,8 @@ def test_subset_and_auto_resets(tmp_path):
     torch.testing.assert_close(
       task_state.goal(env, "grasp").target_pos[1], env.scene["cube"].data.root_link_pos_w[1] + lift
     )
-    assert torch.equal(obs["actor"][1, OBJ_POS], _actor_obj_pos_b(env)[1])
+    seen, _ = _actor_object_pose(obs["actor"])
+    torch.testing.assert_close(seen[1], _actor_obj_pos_b(env)[1], atol=1e-6, rtol=0)
 
     # Auto-reset inside step(): env 2 times out; its new episode's bias and
     # goal are captured before this step's observation.
@@ -556,14 +573,16 @@ def test_subset_and_auto_resets(tmp_path):
       assert not torch.equal(after[k][2], before[k][2]), k
     assert (after["noise_pos_b"] != before["noise_pos_b"]).all()
     torch.testing.assert_close(t.actor_target_pos[2], t.pos_w[2] + lift)
-    assert torch.equal(obs["actor"][:, OBJ_POS], _actor_obj_pos_b(env))
+    seen, _ = _actor_object_pose(obs["actor"])
+    torch.testing.assert_close(seen, _actor_obj_pos_b(env), atol=1e-6, rtol=0)
     assert env.episode_length_buf[2] == 0
   finally:
     env.close()
 
 
 def _actor_obj_pos_b(env):
-  return mdp.observations.perceived_object_pose(env, PERCEPTION_NAME)[:, :3]
+  term = _term(env)
+  return common_state.root_relative_pose(env, "robot", term.pos_w, term.quat_w)[:, :3]
 
 
 @needs_cuda

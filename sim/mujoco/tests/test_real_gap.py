@@ -8,20 +8,24 @@ import pytest
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.utils.lab_api.math import quat_error_magnitude
+from mjlab.utils.lab_api.math import quat_error_magnitude, quat_mul
 from tabletop_sim.scene import ConfigError, load_scene_config, load_task_config
-from tabletop_sim.tasks.grasp import mdp
-from tabletop_sim.tasks.grasp.env_cfg import (
+from tabletop_sim.tasks.common import mdp as common_mdp
+from tabletop_sim.tasks.common.env_cfg import (
   ACTION_HOLD_NAME,
-  CONFIGS_DIR,
   PERCEPTION_NAME,
   POSE_HISTORY_SENSOR,
+)
+from tabletop_sim.tasks.common.mdp import curriculum
+from tabletop_sim.tasks.common.mdp import task_state as common_state
+from tabletop_sim.tasks.common.mdp.perception import perturb_pose
+from tabletop_sim.tasks.grasp import mdp
+from tabletop_sim.tasks.grasp.env_cfg import (
+  CONFIGS_DIR,
   TABLE_CONTACT_SENSOR,
   make_grasp_env_cfg,
   make_grasp_env_cfg_from_configs,
 )
-from tabletop_sim.tasks.grasp.mdp import curriculum, task_state
-from tabletop_sim.tasks.grasp.mdp.perception import perturb_pose
 from task_files import CUBE_SCENE, task_file
 
 STANDARD_TASK = task_file("standard")
@@ -34,7 +38,9 @@ JOINTS_TASK = task_file("latency_gripper_joints")
 DEVICE = "cuda:0"
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 DELAY_S, DELAY_SUBSTEPS = 0.01, 5
-OBJECT_POSE = slice(24, 31)  # actor and critic columns
+EE_POS, EE_QUAT = slice(16, 19), slice(19, 23)  # actor and critic columns
+OBJECT_POSE = slice(24, 31)  # critic only
+ACTOR_TCP_TO_OBJ, CRITIC_TCP_TO_OBJ = slice(24, 31), slice(31, 38)
 
 
 def _write(path: Path, data: dict) -> Path:
@@ -123,11 +129,11 @@ def test_latency_task_wiring():
   assert (contact.secondary.entity, contact.secondary.pattern) == ("table", "table")
   assert contact.history_length == task.timing.decimation
   reward = cfg.rewards["table_contact"]
-  assert reward.func is mdp.rewards.table_contact
+  assert reward.func is common_mdp.rewards.table_contact
   assert reward.weight == pytest.approx(task.w_table_contact / task.reward_normalization)
   assert reward.weight < 0
   frac, collision = cfg.metrics["table_contact_frac"], cfg.metrics["table_collision"]
-  assert (frac.func, frac.reduce) == (mdp.rewards.table_contact, "mean")
+  assert (frac.func, frac.reduce) == (common_mdp.rewards.table_contact, "mean")
   assert (collision.func, collision.reduce) == (mdp.metrics.table_touched, "max")
   assert frac.params == collision.params == reward.params
 
@@ -149,7 +155,7 @@ def test_gripper_task_wiring(tmp_path):
   cfg = make_grasp_env_cfg(_scene(tmp_path), task_path)
   assert cfg.actions["gripper"].goal_time_s == 0.5
   reward, metric = cfg.rewards["gripper_switch"], cfg.metrics["gripper_switches"]
-  assert reward.func is mdp.rewards.gripper_switch
+  assert reward.func is common_mdp.rewards.gripper_switch
   assert reward.weight == pytest.approx(-2.0 / task.reward_normalization)
   assert (metric.func, metric.reduce, metric.params) == (reward.func, "sum", reward.params)
   for top in ({"action": {"gripper_goal_time_s": 0.5}}, {"w_gripper_switch": -2.0}):
@@ -221,7 +227,14 @@ class _SubstepPoses:
 
 
 def _pose_b(env, pose_w):
-  return task_state.root_relative_pose(env, "robot", pose_w[:, :3], pose_w[:, 3:])
+  return common_state.root_relative_pose(env, "robot", pose_w[:, :3], pose_w[:, 3:])
+
+
+def _actor_object_pose(actor):
+  """The object pose the actor sees, rebuilt from ee_pose and tcp_to_obj_pose."""
+  rel = actor[:, ACTOR_TCP_TO_OBJ]
+  quat = quat_mul(rel[:, 3:], actor[:, EE_QUAT])
+  return torch.cat((actor[:, EE_POS] + rel[:, :3], torch.where(quat[:, :1] < 0, -quat, quat)), dim=-1)
 
 
 @needs_cuda
@@ -231,14 +244,14 @@ def test_actor_sees_true_pose_from_delay_ago(tmp_path):
     rec = _SubstepPoses(env)
     obs, _ = env.reset()
     # No history at reset: the current pose, same as the critic.
-    assert torch.equal(obs["actor"][:, OBJECT_POSE], obs["critic"][:, OBJECT_POSE])
+    assert torch.equal(obs["actor"][:, ACTOR_TCP_TO_OBJ], obs["critic"][:, CRITIC_TCP_TO_OBJ])
     moved = 0.0
     for _ in range(4):
       rec.push()
       obs, *_ = rec.step(_action(env))
       assert len(rec.poses) == env.cfg.decimation
       old, now = rec.delayed(), rec.poses[-1]
-      assert torch.allclose(obs["actor"][:, OBJECT_POSE], _pose_b(env, old), atol=1e-6)
+      assert torch.allclose(_actor_object_pose(obs["actor"]), _pose_b(env, old), atol=1e-6)
       # The critic is not delayed.
       assert torch.allclose(obs["critic"][:, OBJECT_POSE], _pose_b(env, now), atol=1e-6)
       moved = max(moved, (now[:, :3] - old[:, :3]).norm(dim=-1).min().item())
@@ -256,7 +269,7 @@ def test_noise_is_applied_to_the_delayed_pose(tmp_path):
     rec = _SubstepPoses(env)
     _set_difficulty(env, 1.0)
     env.reset()
-    term = task_state.perception(env, PERCEPTION_NAME)
+    term = common_state.perception(env, PERCEPTION_NAME)
     base_quat = env.scene["robot"].data.root_link_quat_w
     for _ in range(4):
       rec.push()
@@ -290,14 +303,14 @@ def test_delay_across_partial_reset(tmp_path):
     ids = torch.tensor([1, 2], device=DEVICE)
     obs, _ = env.reset(env_ids=ids)
     # Reset envs see their new resting pose; the others keep their delayed pose.
-    assert torch.equal(obs["actor"][ids][:, OBJECT_POSE], obs["critic"][ids][:, OBJECT_POSE])
-    assert not torch.allclose(obs["actor"][ids][:, OBJECT_POSE], before[ids][:, OBJECT_POSE], atol=1e-4)
+    assert torch.equal(obs["actor"][ids][:, ACTOR_TCP_TO_OBJ], obs["critic"][ids][:, CRITIC_TCP_TO_OBJ])
+    assert not torch.allclose(obs["actor"][ids][:, ACTOR_TCP_TO_OBJ], before[ids][:, ACTOR_TCP_TO_OBJ], atol=1e-4)
     keep = torch.tensor([0, 3], device=DEVICE)
-    assert torch.equal(obs["actor"][keep][:, OBJECT_POSE], before[keep][:, OBJECT_POSE])
+    assert torch.equal(obs["actor"][keep][:, ACTOR_TCP_TO_OBJ], before[keep][:, ACTOR_TCP_TO_OBJ])
     # The next step's delayed pose belongs to the new episode in every env.
     rec.push()
     obs, *_ = rec.step(_action(env))
-    assert torch.allclose(obs["actor"][:, OBJECT_POSE], _pose_b(env, rec.delayed()), atol=1e-6)
+    assert torch.allclose(_actor_object_pose(obs["actor"]), _pose_b(env, rec.delayed()), atol=1e-6)
   finally:
     env.close()
 
@@ -310,7 +323,7 @@ def _hold_env(tmp_path, probability=1.0):
     _scene(tmp_path), _task(tmp_path, CURRICULUM_TASK, dr={"action_hold_probability": probability})
   )
   term = env.command_manager.get_term(ACTION_HOLD_NAME)
-  assert isinstance(term, mdp.ActionHold)
+  assert isinstance(term, common_mdp.ActionHold)
   return env, term
 
 
@@ -592,7 +605,7 @@ def test_gripper_switch_penalty(tmp_path):
     env.reset()
     index = env.reward_manager.active_terms.index("gripper_switch")
     weight = -2.0 / load_task_config(task_path).reward_normalization
-    value = lambda: mdp.rewards.gripper_switch(env, "gripper")  # noqa: E731
+    value = lambda: common_mdp.rewards.gripper_switch(env, "gripper")  # noqa: E731
     count = 0
     for grip, switched in ((1.0, False), (1.0, False), (-1.0, True), (-1.0, False), (1.0, True)):
       env.step(_action(env, grip=grip))
@@ -620,7 +633,7 @@ def test_table_contact_penalty(tmp_path):
   env = _make_env(_scene(tmp_path, {"object": "table"}), _task(tmp_path, w_table_contact=-2.0))
   try:
     env.reset()
-    value = lambda: mdp.rewards.table_contact(env, TABLE_CONTACT_SENSOR)  # noqa: E731
+    value = lambda: common_mdp.rewards.table_contact(env, TABLE_CONTACT_SENSOR)  # noqa: E731
     index = env.reward_manager.active_terms.index("table_contact")
     # At rest at the ready pose nothing touches the table (the fixed base sits on it).
     for _ in range(5):
@@ -665,7 +678,7 @@ def test_joints_task_wiring(tmp_path):
   cfg = make_grasp_env_cfg(_scene(tmp_path), task)
   assert cfg.actions["arm"].command_delay_substeps == 3
   event = cfg.events["randomize_joint_friction"]
-  assert event.func is mdp.RandomizeJointFriction and event.mode == "reset"
+  assert event.func is common_mdp.RandomizeJointFriction and event.mode == "reset"
   assert event.params["joint_names"] == tuple(f"joint_{i}" for i in range(6))
   assert event.params["scale_range"] == (0.7, 1.3)
   with pytest.raises(ConfigError, match="needs an end-effector action space"):

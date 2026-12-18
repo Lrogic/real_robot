@@ -33,6 +33,9 @@ _NO_NOISE_OR_FRICTION = {
 _NO_VARIANTS = {"domain_randomization.object_size_variants.enabled": False}
 _NO_CURRICULUM = {
   "curriculum.enabled": False,
+  # Scaled by the curriculum difficulty, so refused without it.
+  "w_joint_vel": 0.0,
+  "w_action_rate": 0.0,
   "domain_randomization.stiffness_damping_enabled": False,
 }
 
@@ -61,16 +64,6 @@ VARIANTS: dict[str, dict] = {
     "w_gripper_switch": -0.2,
     "action.command_delay_s": 0.006,
     "domain_randomization.joint_friction.enabled": True,
-  },
-  # smooth_relative_v2: relative TCP-object pose, no actor object_pose, last action, and the
-  # curriculum-scaled smoothness penalties.
-  "smooth_relative_v2": {
-    **_NO_NOISE_OR_FRICTION,
-    **_NO_VARIANTS,
-    "smooth_relative_v2": True,
-    "w_arm_speed": 0.0,
-    "w_joint_vel": -0.5,
-    "w_action_rate": -0.5,
   },
 }
 

@@ -13,8 +13,8 @@ from mjlab.envs.mdp.events import resolve_env_ids
 from mjlab.managers.event_manager import requires_model_fields
 from mjlab.managers.manager_base import ManagerTermBase
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.grasp.mdp import curriculum, object_size
-from tabletop_sim.tasks.grasp.mdp.events import difficulty_scale_bounds
+from tabletop_sim.tasks.common.mdp import curriculum, object_size
+from tabletop_sim.tasks.common.mdp.events import difficulty_scale_bounds
 from tabletop_sim.tasks.release.starts import ReleaseStarts
 
 if TYPE_CHECKING:

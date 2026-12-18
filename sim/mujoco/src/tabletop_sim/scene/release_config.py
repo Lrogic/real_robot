@@ -7,11 +7,11 @@ frame: origin on the support surface, z up, x/y turned by the anchor yaw. At
 every start state the anchor is sampled in a disk with a yaw range, and each
 relative object and the goal are placed at ``T_world_anchor @ pose_in_anchor``.
 
-Release task JSON layout (see ``configs/release/tasks/jenga/release_bridge_wxai.json``,
+Release task JSON layout (see ``configs/release/tasks/jenga/release_tower_wxai.json``,
 which lists every option)::
 
   {
-    <shared with the grasp task: speed / joint-limit / gripper-switch weights,
+    <shared with the grasp task: smoothness / joint-limit / gripper-switch weights,
      reward_normalization, include_is_grasped_obs, grasp_min_force,
      grasp_max_angle_deg, timing, action, curriculum>,
     <release rewards and terminations: w_place ... topple_displacement_m>,
@@ -352,23 +352,20 @@ class ReleaseTaskConfig:
   start: StartConfig = field(default_factory=StartConfig)
 
   # Shared with the grasp task (same meaning as in TaskConfig).
-  arm_speed_threshold: float = 0.5
   gripper_speed_threshold: float = 0.5
-  w_arm_speed: float = -0.1
   w_gripper_speed: float = 0.0
   w_joint_pos_limits: float = -10.0
   w_gripper_switch: float = 0.0
   w_joint_vel: float = 0.0
-  """Weight (nonpositive) of mjlab's ``joint_vel_l2`` on the six arm joints: the sum of the
-  squared arm joint velocities (rad/s)^2, every step. Penalizes all arm motion, quadratically,
-  for smoother control (``w_arm_speed`` only penalizes speed above ``arm_speed_threshold``).
-  0 leaves the term out."""
+  """Weight (nonpositive) of the sum of squared arm joint velocities (rad/s)^2, every step,
+  times the episode's curriculum difficulty: the penalty starts at 0 and reaches full weight
+  with the curriculum, so a nonzero weight needs ``curriculum.enabled``. 0 leaves the term out."""
   w_action_rate: float = 0.0
   """Weight (nonpositive) of the change in the arm actions from the previous control step,
   both clipped to [-1, 1] as the action term applies them: sum over the six arm actions of
-  (a_t - a_{t-1})^2, up to 24. Penalizes reversals and jumps, not steady motion; the gripper
-  action is left out. The policy sees a_{t-1} through the ``last_action`` observation.
-  0 leaves the term out."""
+  (a_t - a_{t-1})^2, up to 24, times the curriculum difficulty as ``w_joint_vel``. Penalizes
+  reversals and jumps, not steady motion; the gripper action is left out. The policy sees
+  a_{t-1} through the ``last_action`` observation. 0 leaves the term out."""
   reward_normalization: float = 10.0
   include_is_grasped_obs: bool = True
   grasp_min_force: float = 0.2
@@ -410,49 +407,31 @@ class ReleaseTaskConfig:
   disturb_rot_scale: float = 5.0
   w_terminated: float = -5.0
   """Weight (nonpositive) on the step an episode terminates (drop or topple)."""
-  w_release_moving: float = -5.0
-  """Weight (nonpositive) on the control step whose gripper command switches from
-  closed to open, times how much the object is moving then (1 - stillness, the
-  form ``released`` uses): opening on a still object costs about nothing. 0
-  disables it, together with the ``moving_release_frac`` metric."""
-  release_scale_by_stillness: bool = False
-  """Scale ``released`` and ``retreat`` by how still the object was at the episode's least
-  still gripper opening: (1 - tanh(speed_scale * speed)) * (1 - tanh(spin_scale * spin)),
-  measured on every step whose command switches to open, keeping the minimum until the
-  episode ends. A release at rest keeps the full reward; one hurried opening caps the rest
-  of the episode, so reopening calmly later does not repair it. Adds the
-  ``release_stillness`` metric (the recorded minimum; 1 when the gripper never opened)."""
+
+  # Opening score. Every step whose gripper command switches to open is scored closeness x
+  # (1 - d x (1 - stillness)), d the episode's curriculum difficulty: at d = 0 only closeness
+  # to the goal counts, at d = 1 the full product. The episode keeps its lowest score, which
+  # scales ``released``, so one hurried or misplaced opening caps the rest of the episode and
+  # reopening well later does not repair it. Logged as ``release_quality``, with the lowest of
+  # each factor as ``release_stillness`` and ``release_closeness``.
   release_stillness_speed_scale: float = 11.0
-  """1/(m/s). Used for the stillness scored at an opening and for the object's current
-  stillness inside ``released`` (every step). 11 puts the score's midpoint at 0.05 m/s, where
-  a release toward the edge of the 25 mm support tops starts to cost sideways margin."""
+  """1/(m/s). Stillness is (1 - tanh(speed_scale * speed)) * (1 - tanh(spin_scale * spin)).
+  Used for the stillness scored at an opening and for the object's current stillness inside
+  ``released`` (every step). 11 puts the score's midpoint at 0.05 m/s, where a release toward
+  the edge of the 25 mm support tops starts to cost sideways margin."""
   release_stillness_spin_scale: float = 0.5
   """1/(rad/s). Spin barely affects whether a released bridge stays on the supports, so it
   is scored leniently (midpoint about 1.1 rad/s)."""
   release_latch_open: bool = False
   """The first open command is final for the episode: every later gripper command is read as
-  open. One release decision per episode, so the opening scores (``release_scale_by_stillness``,
-  ``release_scale_by_closeness``) are those of that decision, and the policy cannot toggle the
-  gripper. The real arm's release option has to latch the same way."""
-  release_scale_by_closeness: bool = False
-  """With ``release_scale_by_stillness``, also score each opening by how close the object is
-  to the goal then (``release_closeness_pos_scale`` / ``_rot_scale``). The opening's score is
-  stillness x closeness and the episode keeps its lowest, so letting go away from the goal
-  caps the release reward."""
-  release_stillness_curriculum: bool = False
-  """Blend the stillness factor of each opening's score in with the episode's curriculum
-  difficulty d: score = closeness x (1 - d x (1 - stillness)). At d = 0 only closeness counts,
-  at d = 1 the full product. Needs ``curriculum.enabled``."""
+  open. One release decision per episode, so the opening score is
+  that decision's, and the policy cannot toggle the gripper. The real arm's release option has to latch the same way."""
   release_closeness_pos_scale: float = 30.0
   """1/m. Closeness at an opening: 1 - tanh(pos_scale x d_pos + rot_scale x d_rot), d_pos and
   d_rot the distance and angle to the nearest symmetric goal (``place``'s kernel form, with its
   own scales)."""
   release_closeness_rot_scale: float = 2.0
   """1/rad, see ``release_closeness_pos_scale``."""
-  smoothness_curriculum: bool = False
-  """Multiply ``w_joint_vel`` and ``w_action_rate`` by the episode's curriculum difficulty, so
-  the smoothness penalties start at 0 and reach full weight with the curriculum. Needs
-  ``curriculum.enabled``."""
 
   # Terminations.
   drop_below_goal_m: float = 0.03
@@ -497,7 +476,6 @@ class ReleaseTaskConfig:
   def __post_init__(self) -> None:
     self.goal_pose_noise.validate("task.goal_pose_noise")
     for name in (
-      "w_arm_speed",
       "w_gripper_speed",
       "w_joint_pos_limits",
       "w_gripper_switch",
@@ -506,13 +484,11 @@ class ReleaseTaskConfig:
       "w_robot_collision",
       "w_support_disturb",
       "w_terminated",
-      "w_release_moving",
     ):
       value = getattr(self, name)
       if not (math.isfinite(value) and value <= 0):
         raise ConfigError(f"task.{name} must be finite and nonpositive, got {value}")
     for name in (
-      "arm_speed_threshold",
       "gripper_speed_threshold",
       "w_place",
       "w_released",
@@ -529,9 +505,11 @@ class ReleaseTaskConfig:
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"task.{name} must be finite and nonnegative, got {value}")
-    for name in ("smoothness_curriculum", "release_stillness_curriculum"):
-      if getattr(self, name) and not self.curriculum.enabled:
-        raise ConfigError(f"task.{name} needs curriculum.enabled (difficulty is 0 without it)")
+    if not self.curriculum.enabled:
+      raise ConfigError(
+        "release needs curriculum.enabled: the opening score and the smoothness penalties are "
+        "scaled by the curriculum difficulty, which is 0 without it"
+      )
     for name in (
       "release_pos_tol",
       "release_rot_tol_deg",
@@ -603,14 +581,7 @@ class ReleaseTaskConfig:
         kwargs[f.name] = PoseNoiseSourceConfig.from_dict(
           value, "task.goal_pose_noise", _default_goal_noise()
         )
-      elif f.name in (
-        "include_is_grasped_obs",
-        "release_scale_by_stillness",
-        "release_scale_by_closeness",
-        "release_latch_open",
-        "release_stillness_curriculum",
-        "smoothness_curriculum",
-      ):
+      elif f.name in ("include_is_grasped_obs", "release_latch_open"):
         kwargs[f.name] = bool(value)
       elif f.name == "retreat_mode":
         kwargs[f.name] = value

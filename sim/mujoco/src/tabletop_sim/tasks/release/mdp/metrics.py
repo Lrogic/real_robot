@@ -55,12 +55,6 @@ object_dropped_metric = as_float(terminations.object_dropped)
 support_toppled_metric = as_float(terminations.support_toppled)
 
 
-def moving_release(env: ManagerBasedRlEnv, action_name: str, object_cfg: SceneEntityCfg) -> torch.Tensor:
-  """Use with ``reduce="max"``: 1 for an episode in which the gripper was opened
-  while the object was clearly moving (``release_moving`` > 0.5)."""
-  return (rewards.release_moving(env, action_name, object_cfg) > 0.5).float()
-
-
 def release_stillness(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
   """Use with ``reduce="last"``: the lowest stillness over the episode's openings
   (1 if the gripper was never opened)."""
@@ -74,6 +68,7 @@ def release_closeness(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
 
 
 def release_quality(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
-  """Use with ``reduce="last"``: the lowest opening score (stillness x closeness) of the
+  """Use with ``reduce="last"``: the lowest opening score (closeness x stillness, the
+  latter blended in by curriculum difficulty) of the
   episode, the factor ``released`` uses (1 if the gripper was never opened)."""
   return env.action_manager.get_term(action_name).release_quality  # type: ignore[attr-defined]

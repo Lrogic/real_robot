@@ -12,7 +12,8 @@ depth camera's part and the arm's part.
 
 - **The original policy is still the best one.** It is the run
   `grasp_jenga_DR_adjusted_gripper_width_with_grav_comp_real_robot_parameters_higher_gain_adjusted_quat/2026-10-28_14-55-03`,
-  trained on what is now `sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json`.
+  trained on `sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` as it is on branch
+  `pre-grasp-release-unification` (see [The task file](#the-task-file)).
 - **Its smoothest real setting needs no retraining:** `control.ik_solver: sim`,
   `sim_ik.goal_time_s: 0.05` (a joint goal time), `sim_ik.interpolate_goal: false`. It lifted
   4 of 5. `manipulation/policy/jenga/config.yaml` is set to this.
@@ -443,8 +444,12 @@ Things to know when changing the control rate to 10 Hz:
 
 ## The task file
 
-`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` is the default task file. As written it is the
-original policy's task. Every other configuration, including the other task files checked in under
+`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` is the default task file. On branch
+`pre-grasp-release-unification` it is, as written, the original policy's task. On 2026-12-17 grasp
+and release were unified: the actor sees `tcp_to_obj_pose` and `last_action` and no base-frame
+object pose, `w_arm_speed` is gone, and `w_joint_vel` / `w_action_rate` are -0.5 (scaled by the
+curriculum). Use that branch to play, retrain or rebuild the sim of any earlier run; main refuses
+their saved `params/task.json`. Every other configuration, including the other task files checked in under
 `configs/grasp/tasks/<object>/`, is this file with a few values changed, and every task file writes
 out every option. A training run saves the task it used as `params/task.json` in its run
 folder (runs from 2026-11-10 16:22 on).
@@ -463,7 +468,7 @@ action scales, lift height), so a saved task with an option that has since been 
 as `joint_goal_time_s`, still deploys; it only fails if you try to rebuild that sim
 environment from it.
 
-Edits that reproduce the past configurations:
+Edits that reproduce the past configurations (on that branch):
 
 | Configuration | Changes from `grasp_wxai.json` |
 |---|---|
@@ -473,7 +478,7 @@ Edits that reproduce the past configurations:
 | Gripper (v3) | interpolation + `gripper_goal_time_s` 0.5; `w_gripper_switch` -0.2 |
 | 10 Hz | gripper + `control_hz` 10.0; `episode_steps` 150 |
 | Joint model, 10 Hz (2026-11-11 18:09 run) | `control_hz` 10.0; `episode_steps` 150; `gripper_goal_time_s` 0.5; `ee_goal_interpolation` true; `command_delay_s` 0.006; `joint_friction.enabled` true; scene `tabletop_jenga_wxai_friction.json` |
-| No curriculum, no randomization (used by tests) | `lift_threshold` 0.01; `curriculum.enabled` false; `stiffness_damping_enabled` false; `object_size_variants.enabled` false; `friction.enabled` false; both `object_pose_noise` sources disabled |
+| No curriculum, no randomization (used by tests) | `lift_threshold` 0.01; `curriculum.enabled` false; `stiffness_damping_enabled` false; `object_size_variants.enabled` false; `friction.enabled` false; both `object_pose_noise` sources disabled; on main also `w_joint_vel` and `w_action_rate` 0 |
 
 The sim tests build their variants the same way, in `sim/mujoco/tests/task_files.py`.
 
