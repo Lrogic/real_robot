@@ -30,6 +30,8 @@
 NUM_ENVS=${NUM_ENVS:-4096}
 STEPS=${STEPS:-32}             # policy steps per environment per iteration
 ITERATIONS=${ITERATIONS:-1000}
+SEED=${SEED:-42}                # mjlab's default
+GAMMA=${GAMMA:-0.99}             # reward discount per policy step
 EXPERIMENT=${EXPERIMENT:-grasp_tape_10hz_unified}  # folder under logs/rsl_rl
 SAVE_EVERY=100                 # iterations between checkpoints, and between videos
 
@@ -54,7 +56,7 @@ cd "$REPO/sim/mujoco"
 echo "job $SLURM_JOB_ID on $(hostname), started $(date)"
 echo "branch $(git branch --show-current), commit $(git rev-parse --short HEAD)"
 echo "experiment $EXPERIMENT"
-echo "$NUM_ENVS envs x $STEPS steps, $ITERATIONS iterations"
+echo "$NUM_ENVS envs x $STEPS steps, $ITERATIONS iterations, seed $SEED, gamma $GAMMA"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
 # --video-interval counts policy steps, hence the multiplication.
@@ -65,6 +67,8 @@ python -u scripts/train.py \
     --agent.experiment-name "$EXPERIMENT" \
     --agent.num-steps-per-env "$STEPS" \
     --agent.max-iterations "$ITERATIONS" \
+    --agent.seed "$SEED" \
+    --agent.algorithm.gamma "$GAMMA" \
     --agent.save-interval "$SAVE_EVERY" \
     --agent.logger wandb \
     --video True --video-interval $((SAVE_EVERY * STEPS)) --video-length 300 \
