@@ -1,0 +1,39 @@
+{
+  "scene_name": "wxai_tabletop_cup_base8mm",
+  "robot": {
+    "embodiment": "trossen_wxai_base_real_friction_grip",
+    "action_space": "ee_delta_pose_binary_gripper",
+    "base_pose": [-0.615, 0.0, 0.0081, 1.0, 0.0, 0.0, 0.0]
+  },
+  "camera": {
+    "render_eye": [0.45, 0.5, 0.5],
+    "render_target": [-0.2, 0.0, 0.2]
+  },
+  "ground_altitude": -0.92,
+  "support_surface": {"object": "table"},
+  "manipulated_object": "cup",
+  "objects": [
+    {
+      "name": "table",
+      "primitive": "box",
+      "dynamic": false,
+      "size": [1.2, 1.2, 0.06],
+      "color": [0.45, 0.28, 0.15, 1.0],
+      "initial_poses": [[-0.12, 0.0, -0.03, 1.0, 0.0, 0.0, 0.0]],
+      "solref": [0.004, 1.0]
+    },
+    {
+      "name": "cup",
+      "primitive": "mesh",
+      "dynamic": true,
+      "asset_path": "../../../../../../assets/cup/cup.obj",
+      "collision_asset_path": "../../../../../../assets/cup/collision",
+      "texture_path": "../../../../../../assets/cup/cup.png",
+      "mass": 0.025,
+      "friction": [1.0, 0.005, 0.0001],
+      "color": [0.1, 0.7, 0.72, 1.0],
+      "initial_poses": [[-0.25, 0.0, 0.0461, 1.0, 0.0, 0.0, 0.0]],
+      "solref": [0.004, 1.0]
+    }
+  ]
+}

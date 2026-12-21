@@ -901,6 +901,88 @@ class CurriculumConfig:
     return cls(**kwargs)
 
 
+GRASP_SYMMETRIES = ("none", "box", "spin_z")
+
+
+def _unit_quat(where: str, value: Any) -> tuple[float, float, float, float]:
+  """A unit quaternion (w, x, y, z), normalized and with w >= 0."""
+  q = _vec(where, value, 4)
+  norm = math.sqrt(sum(v * v for v in q))
+  if abs(norm - 1.0) > 1e-3:
+    raise ConfigError(f"{where}: quaternion must be unit length (|q|={norm:.4f})")
+  sign = -1.0 if q[0] < 0 else 1.0
+  return tuple(sign * v / norm for v in q)  # type: ignore[return-value]
+
+
+@dataclass(frozen=True)
+class GraspCompatibilityConfig:
+  """Optional dense reward for a desired TCP pose relative to the manipulated object.
+
+  The object's orientation is first replaced by its symmetric copy closest to
+  ``canonical_quat`` (``closest_symmetric_quat``), so e.g. a cup's random spin about its own
+  z does not move the target around it. Then, in the robot base frame,
+  ``p_rel = R^T (p_tcp - p_obj)`` and ``q_rel = R^-1 q_tcp``, and
+
+    e_p = |p_rel - s * target_position|   (s: the env's object size variant scale)
+    e_R = 2 acos(|<q_rel, target_quaternion>|)
+    r_pos = 1 - tanh(position_scale * e_p), r_rot = 1 - tanh(rotation_scale * e_R)
+    r = position_weight * r_pos + rotation_weight * r_rot + joint_weight * r_pos * r_rot
+
+  added every step, ungated, with weight ``weight / reward_normalization``. Disabled (the
+  default) leaves the rewards and metrics exactly as without it."""
+
+  enabled: bool = False
+  weight: float = 0.5
+  symmetry: str = "none"
+  """``none``, ``box`` or ``spin_z`` (any turn about the object's own z)."""
+  canonical_quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+  """Reference object orientation in the robot base frame: the nominal reset orientation."""
+  target_position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  """Desired TCP position (m) in the symmetry-corrected object frame, at size scale 1."""
+  target_quaternion: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+  """Desired TCP orientation (w, x, y, z) in the symmetry-corrected object frame."""
+  position_scale: float = 30.0
+  """k_p, per metre."""
+  rotation_scale: float = 1.5
+  """k_R, per radian."""
+  position_weight: float = 0.25
+  rotation_weight: float = 0.25
+  joint_weight: float = 0.5
+
+  def __post_init__(self) -> None:
+    where = "task.grasp_compatibility"
+    if not isinstance(self.enabled, bool):
+      raise ConfigError(f"{where}.enabled must be a bool, got {self.enabled!r}")
+    if self.symmetry not in GRASP_SYMMETRIES:
+      raise ConfigError(f"{where}.symmetry must be one of {GRASP_SYMMETRIES}, got {self.symmetry!r}")
+    for name in (
+      "weight", "position_scale", "rotation_scale", "position_weight", "rotation_weight", "joint_weight",
+    ):
+      value = getattr(self, name)
+      if not (math.isfinite(value) and value >= 0):
+        raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
+
+  @classmethod
+  def from_dict(cls, data: Any) -> GraspCompatibilityConfig:
+    where = "task.grasp_compatibility"
+    if not isinstance(data, dict):
+      raise ConfigError(f"{where} must be an object")
+    _check_keys(where, data, cls)
+    kwargs: dict[str, Any] = {}
+    for name, value in data.items():
+      if name in ("enabled", "symmetry"):
+        kwargs[name] = value
+      elif name in ("canonical_quat", "target_quaternion"):
+        kwargs[name] = _unit_quat(f"{where}.{name}", value)
+      elif name == "target_position":
+        kwargs[name] = _vec(f"{where}.{name}", value, 3)
+      else:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+          raise ConfigError(f"{where}.{name} must be a number, got {value!r}")
+        kwargs[name] = float(value)
+    return cls(**kwargs)
+
+
 def check_smoothness_curriculum(
   w_joint_vel: float, w_action_rate: float, curriculum: CurriculumConfig
 ) -> None:
@@ -968,6 +1050,8 @@ class TaskConfig:
   action: ActionConfig = field(default_factory=ActionConfig)
   domain_randomization: DomainRandomizationConfig = field(default_factory=DomainRandomizationConfig)
   curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
+  grasp_compatibility: GraspCompatibilityConfig = field(default_factory=GraspCompatibilityConfig)
+  """Optional object-relative TCP pose reward (off when absent)."""
 
   @property
   def object_pose_delay_substeps(self) -> int:
@@ -1038,6 +1122,8 @@ class TaskConfig:
         kwargs[f.name] = DomainRandomizationConfig.from_dict(value)
       elif f.name == "curriculum":
         kwargs[f.name] = CurriculumConfig.from_dict(value)
+      elif f.name == "grasp_compatibility":
+        kwargs[f.name] = GraspCompatibilityConfig.from_dict(value)
       elif f.type in ("bool",):
         kwargs[f.name] = bool(value)
       else:

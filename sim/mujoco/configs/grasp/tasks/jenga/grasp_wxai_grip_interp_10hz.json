@@ -83,5 +83,18 @@
     "difficulty_increment": 0.05,
     "performance_threshold": 0.7,
     "min_completed_episodes": 5000
+  },
+  "grasp_compatibility": {
+    "enabled": false,
+    "weight": 0.5,
+    "symmetry": "none",
+    "canonical_quat": [1.0, 0.0, 0.0, 0.0],
+    "target_position": [0.0, 0.0, 0.0],
+    "target_quaternion": [1.0, 0.0, 0.0, 0.0],
+    "position_scale": 30.0,
+    "rotation_scale": 1.5,
+    "position_weight": 0.25,
+    "rotation_weight": 0.25,
+    "joint_weight": 0.5
   }
 }

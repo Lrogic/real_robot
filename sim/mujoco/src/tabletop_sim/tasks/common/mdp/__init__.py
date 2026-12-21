@@ -1,10 +1,12 @@
 from tabletop_sim.tasks.common.mdp import (
   curriculum,
+  grasp_compatibility,
   metrics,
   object_size,
   observations,
   perception,
   rewards,
+  symmetry,
   task_state,
   termination_counts,
 )
@@ -45,11 +47,13 @@ __all__ = [
   "RandomizeKpJointDamping",
   "RandomizePairFriction",
   "curriculum",
+  "grasp_compatibility",
   "metrics",
   "object_size",
   "observations",
   "perception",
   "rewards",
+  "symmetry",
   "task_state",
   "termination_counts",
 ]

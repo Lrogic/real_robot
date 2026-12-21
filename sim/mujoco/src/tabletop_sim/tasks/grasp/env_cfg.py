@@ -51,6 +51,15 @@ def hold_params(task: TaskConfig, ent: common_cfg.Entities) -> dict:
   }
 
 
+def compat_params(task: TaskConfig, ent: common_cfg.Entities) -> dict:
+  """Shared by the grasp_compatibility reward and its metrics."""
+  return {
+    "tcp_cfg": ent.tcp(),
+    "object_cfg": ent.object(),
+    **common_mdp.grasp_compatibility.config_params(task.grasp_compatibility),
+  }
+
+
 def _observations(
   task: TaskConfig, ent: common_cfg.Entities
 ) -> dict[str, ObservationGroupCfg]:
@@ -125,6 +134,12 @@ def _rewards(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, RewardTerm
     **common_cfg.gripper_switch_rewards(task),
     **common_cfg.smoothness_rewards(task, ent),
   }
+  if task.grasp_compatibility.enabled:
+    rewards["grasp_compatibility"] = RewardTermCfg(
+      func=common_mdp.grasp_compatibility.grasp_compatibility,
+      weight=task.grasp_compatibility.weight / n,
+      params=compat_params(task, ent),
+    )
   if task.w_table_contact != 0:
     rewards["table_contact"] = RewardTermCfg(
       func=common_mdp.rewards.table_contact,
@@ -161,6 +176,26 @@ def _metrics(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, MetricsTer
       reduce="sum",
     ),
   }
+  if task.grasp_compatibility.enabled:
+    # Unweighted compatibility reward, mean over all steps; the TCP errors to the desired
+    # grasp only over grasped-and-lifted steps (see GraspedLiftedPoseError).
+    metrics["grasp_compatibility"] = MetricsTermCfg(
+      func=common_mdp.grasp_compatibility.grasp_compatibility,
+      params=compat_params(task, ent),
+      reduce="mean",
+    )
+    for name, quantity in (("grasp_position_error", "position_cm"), ("grasp_orientation_error", "orientation_deg")):
+      metrics[name] = MetricsTermCfg(
+        func=m.GraspedLiftedPoseError,
+        params={
+          "quantity": quantity,
+          **compat_params(task, ent),
+          **ent.grasp_params(task),
+          "command_name": COMMAND_NAME,
+          "lift_threshold": task.lift_threshold,
+        },
+        reduce="last",
+      )
   if task.w_gripper_switch != 0:
     # Open/close command changes in the episode.
     metrics["gripper_switches"] = MetricsTermCfg(

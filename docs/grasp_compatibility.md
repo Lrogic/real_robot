@@ -1,0 +1,173 @@
+# Grasp compatibility reward (cup experiment)
+
+The question: can a dense reward on the object-relative TCP pose make the existing PPO grasp
+policy learn distinct, physically successful grasps of the same object without prescribing
+the approach? Five cup grasp policies are trained, identical except for this reward and its
+target. The baseline is trained without it, and four are trained with it: front, near rim,
+left rim and right rim. Later work is meant to find compatible grasps automatically; here the
+targets are specified by hand.
+
+## The reward
+
+The optional `grasp_compatibility` block of a grasp task JSON configures it; the schema and its
+defaults are in `scene/config.py::GraspCompatibilityConfig`. The code is in
+`tasks/common/mdp/grasp_compatibility.py`, which is object-agnostic. All quantities are
+ground-truth sim poses in the robot base frame:
+
+```
+R_c   = closest_symmetric_quat(q_obj, canonical_quat, symmetry)   # tasks/common/mdp/symmetry.py
+p_rel = R_c^T (p_tcp - p_obj),   q_rel = R_c^-1 q_tcp
+e_p   = |p_rel - s p*|                     s: the env's size-variant scale
+e_R   = 2 acos(clamp(|<q_rel, q*>|, 0, 1)) computed as 2 atan2(|v|, |w|) of q*^-1 q_rel
+r     = 0.25 (1 - tanh(30 e_p)) + 0.25 (1 - tanh(1.5 e_R)) + 0.5 r_pos r_rot
+```
+
+The atan2 form is used because the float32 `acos` is off by about 1e-3 rad near zero error,
+which is exactly where the reward peaks.
+
+- The reward is added every step with weight `weight / reward_normalization` (1.0 / 10 in the cup tasks; the config default is 0.5). It is
+  not gated on contact, grasp or lift.
+- Every existing reward term is unchanged, including `reach`, which still pulls the TCP toward
+  the object centre.
+- With the block absent or `enabled: false`, the reward and metric terms are exactly the
+  existing ones (`test_grasp_compatibility.py`). Every grasp task file now writes the block out,
+  disabled, as `test_checked_in_tasks_list_every_option` requires.
+- The symmetry helpers (`closest_symmetric_quat` and the others) moved from
+  `tasks/release/mdp/placement.py` to `tasks/common/mdp/symmetry.py`. `placement` re-exports
+  them, so the release code is unchanged.
+
+Metrics, only when the reward is enabled:
+
+| Metric | Meaning |
+|---|---|
+| `grasp_compatibility` | Mean unweighted reward over all steps. |
+| `grasp_position_error` | TCP position error to the target, in cm, averaged over grasped-and-lifted steps only. |
+| `grasp_orientation_error` | TCP orientation error to the target, in degrees, averaged the same way. |
+
+The two error metrics are computed by `GraspedLiftedPoseError` (`tasks/grasp/mdp/metrics.py`).
+mjlab logs a metric as the mean over the envs that finish on a step, so this term keeps a
+per-env sum and count of qualifying steps. A finishing env without any qualifying step reports
+the mean of the finishing envs that have one, which leaves the logged value equal to the mean
+over qualifying episodes only, never 0. Until the first grasped-and-lifted episode the value
+is NaN, meaning no data yet. After that, a step on which no finishing env qualifies repeats the
+last mean.
+
+## The cup
+
+- **Asset:** `assets/cup` (scene `configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json`).
+  The cup is 92 mm tall with its origin at mid-height. Its outer radius is 27 mm at the base,
+  30.7 mm at mid-height and 35 mm at the rim. It has no handle, and its axis is about 1.1 mm off
+  the origin.
+- **Wall:** the visual mesh's wall is 1.2–1.5 mm thick and the base 1.8 mm. The 20 CoACD
+  collision staves keep the interior hollow (no ray passes through them below the top 1 mm),
+  and their wall is 1.4–3.7 mm thick (median 2.0–2.3 mm), because a convex stave fills in the
+  wall's curve.
+- **Mass:** the welded visual mesh is watertight with a material volume of 24.7 cm³. At about
+  1.0 g/cm³ (a plastic or paper cup) that gives **25 g**, set as the scene's `mass`. The
+  builder spreads it over the stave hulls (42.9 cm³) and scales it by s³ per size variant.
+- **Pose:** upright, `[-0.25, 0, 0.0461]` with identity orientation, so the canonical
+  orientation is `[1, 0, 0, 0]` with `symmetry: spin_z`.
+
+## Changes from the jenga 10 Hz task
+
+All five cup tasks start from `grasp_jenga_10hz.json` with these changes:
+
+- **`grasp_max_closure` 0.9375 → 0.99** (a 0.8 mm tip gap). The finger tips close to a gap of
+  0 at q = 0. A rim pinch stops at closure 0.952–0.967 (gaps of 2.7–3.8 mm on the collision
+  wall, sizes 0.9–1.1), which the old threshold rejects. At 0.99 every pinch counts, and a
+  gripper that closes on nothing still fails, since it reaches closure 1.
+- **`object_reset_yaw_range_deg` 30 → 180.** The cup is symmetric about its axis.
+- **`grasp_min_force` (0.2 N) and `grasp_max_angle_deg` (60°) are kept.** In the physics check
+  every target passes both: rim pinches push each finger with 6–10 N, and front grasps with
+  42 N.
+
+Each of the four compatibility tasks differs from the baseline only in its enabled block
+(`test_cup_tasks_differ_only_in_the_compatibility_block`).
+
+## Targets
+
+The TCP (`ee_site`) is at the very fingertip. Its x axis is the approach direction and its y
+axis the closing direction. The finger-tip boxes span 14.6 mm back from it. Targets are given
+in the symmetry-corrected cup frame at size 1, and scaled by s.
+
+| Variant | p* (m) | q* (w, x, y, z) | Notes |
+|---|---|---|---|
+| front | (0.015, 0, 0.010) | Ry(30°) = (0.9659, 0, 0.2588, 0) | Approach +x, pitched 30° down; closes across the diameter, TCP 15 mm past the axis. |
+| near_rim | (−0.0315, 0, 0.016) | (0.5, 0.5, 0.5, −0.5) = Ry(90°)·Rx(90°) | Pointing down, closing along x, on the robot's side. |
+| left_rim | (0, +0.0315, 0.016) | Ry(90°) = (0.7071, 0, 0.7071, 0) | Pointing down, closing along y. |
+| right_rim | (0, −0.0315, 0.016) | Ry(90°) | Pointing down, closing along y. |
+
+- **Rim targets:** straight down, with the TCP 30 mm below the rim top (z = +16 mm), at the
+  middle of the wall there (r = 31.4 mm; the cup tapers, so the wall is 2 mm further in than at
+  the rim). One finger is inside the cup (open tip at r = 8.5 mm) and one outside (r = 71.5 mm).
+- **Front pitch:** horizontal is infeasible. At pitch 0 the IK does not converge near the
+  table, because `joint_2` reaches its hard limit. From 17.5–20° every cell is within the hard
+  limits. But at the near edge of the reset disk, 0.315 m from the base, `joint_2` stays below
+  its soft limit (85 % of the range, which the `joint_pos_limits` penalty uses) until 30° with
+  the TCP 10 mm above mid-height, or 32.5° at mid-height. 30° at +10 mm is the smallest
+  inclination that keeps every cell inside the soft limits.
+- **Rim depth and joint limits:** the limiting joint for the vertical rim grasps is `joint_3`,
+  the wrist pitch (soft limit −76.5°, hard −90°), worst at the far edge of the disk with the
+  largest cups. At 10 mm below the rim the left and right rims went up to 2.1° past it. At
+  30 mm the shoulder and elbow fold more and the wrist bends less, so every cell is inside, by
+  2.9° for left/right and 7.3° for near. Compared on 2026-12-21 against a 10° lean
+  (80° pitch) at 10 mm and at 30 mm depth: the lean gave more joint margin (+14° to +22°), but
+  the cup swung more in the left/right pinches (up to 16°), and at 30 mm the fully open inside
+  finger touched the opposite wall of the smallest cups. Vertical at 30 mm held the cup best.
+
+## Pre-training check
+
+Run `scripts/view_grasp_targets.py` (plain mujoco: env `wxai_mjlab`, or locally
+`mesh_collision`):
+
+```bash
+cd sim/mujoco
+python scripts/view_grasp_targets.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
+    --tasks configs/grasp/tasks/cup/grasp_cup_10hz_{front,near_rim,left_rim,right_rim}.json \
+    --physics --png grasp_targets.png [--viewer grasp_cup_10hz_near_rim]
+python scripts/view_grasp_targets.py --scene ... --sweep-pitch configs/grasp/tasks/cup/grasp_cup_10hz_front.json
+```
+
+It checks each target over the reset disk's centre and four edge points at sizes 0.9, 1.0 and
+1.1:
+
+- **IK:** damped least squares, reaching the target to within 1 mm and 1°, with every joint
+  inside the soft limits.
+- **Collisions** with the gripper open: none with the table or the cup for any target.
+- **Physics:** the gripper closes over 0.5 s through its position actuator, then the arm lifts
+  3 cm by following interpolated IK joint targets.
+
+Physics results on 2026-12-21: training's `is_grasped` held before and after the lift in all
+60 cases.
+
+| Target | Lift (of 30 mm) | Slip | Tilt |
+|---|---|---|---|
+| front | 28.6–29.6 mm | 1.7–3.0 mm | 3–5° |
+| near_rim | 25.6–26.7 mm | 2.9–4.3 mm | 5° |
+| left_rim | 25.5–26.5 mm | 3.5–4.6 mm | 5–7° |
+| right_rim | 26.5–27.5 mm | 2.0–4.9 mm | 3–7° |
+
+The thin-wall pinches let the 25 g cup pivot a little in the grip. This is only a sanity check
+that the targets and thresholds are achievable, not an evaluation.
+
+## Training and playback
+
+```bash
+# Cluster: all five, one GPU each (array 0-4: baseline, front, near_rim, left_rim, right_rim)
+sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/train_grasp_cup_compat.sh
+sbatch --array=2 .../train_grasp_cup_compat.sh        # one variant
+sbatch --array=0,3 .../train_grasp_cup_compat.sh      # several
+
+# Locally, from sim/mujoco (env wxai_mjlab), one variant:
+python scripts/train.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
+    --task configs/grasp/tasks/cup/grasp_cup_10hz_near_rim.json --agent.experiment-name grasp_cup_10hz_compat_near_rim
+
+# Playback (VARIANT = baseline | front | near_rim | left_rim | right_rim; the baseline's task is grasp_cup_10hz.json):
+python scripts/play.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
+    --task configs/grasp/tasks/cup/grasp_cup_10hz_${VARIANT}.json \
+    --checkpoint-file logs/rsl_rl/grasp_cup_10hz_compat_${VARIANT}/<run>/model_N.pt
+```
+
+Every variant uses seed 42 and the same hyperparameters. Its logs go to
+`logs/rsl_rl/grasp_cup_10hz_compat_<variant>/<date>_<variant>/`. Compare the runs on
+`grasped_lifted_frac`, `mean_hold_score` and the three metrics above.
