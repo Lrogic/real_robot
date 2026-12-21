@@ -29,6 +29,9 @@ def _load_mesh(path: Path):
     loaded = trimesh.util.concatenate(meshes)
   if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
     raise ValueError(f"expected a non-empty triangle mesh, got {type(loaded).__name__}")
+  # Loading splits a vertex per texture coordinate (and normal), which opens the
+  # mesh along its texture seams. Collision only needs positions: weld them back.
+  loaded.merge_vertices(merge_tex=True, merge_norm=True)
   return loaded
 
 
