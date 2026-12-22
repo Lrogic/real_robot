@@ -64,6 +64,10 @@ class CuroboPlanner(MotionPlanner):
         rrt_planner_config={"max_batched_lanes": max(lanes, 128)},
         enable_inverse_dynamics=False,  # The generated URDF has no inertias.
       )
+      # cuRobo has no option for the longest motion (16 s by default) here, and reserves 1024 steps.
+      trajopt = config.trajopt_solver_config
+      trajopt.maximum_trajectory_dt = cfg.max_motion_s / (trajopt.native_horizon - 1)
+      trajopt.interpolation_buffer_size = trajopt.minimum_interpolation_buffer_size
       self._planner = BatchMotionPlanner(config)
     self._params = self._planner.kinematics.config.kinematics_config
     for solver in (self._planner.ik_solver, self._planner.graph_planner):

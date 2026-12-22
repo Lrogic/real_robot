@@ -58,13 +58,19 @@ class PlannerConfig:
   max_attempts: int = 5
   timeout_s: float = 5.0
   """A batch gets no further attempt once it has taken this long."""
-  batch_size: int = 64
-  """Problems solved together, each with its own collision world. Bounded by GPU memory."""
+  batch_size: int = 16
+  """Problems solved together, each with its own collision world. Bounded by GPU memory: 64 did not
+  fit in 32 GB with 1024 steps and 288 spheres per path (see ``max_motion_s``)."""
   ik_seeds: int = 32
   trajopt_seeds: int = 4
   position_tolerance_m: float = 0.002
   rotation_tolerance_deg: float = 1.5
   interpolation_dt_s: float = 0.02
+  max_motion_s: float = 10.0
+  """Longest single motion (an approach, a lift or a transport); a goal that needs longer is refused.
+  The GPU holds this much of every path that is tried, whatever its length."""
+  finger_spheres: int | None = None
+  """Spheres that stand for each finger. None: ``robot_model.geom_spheres``' rule (40 on the WXAI)."""
   held_object_spheres: int | None = 100
   """Spheres that stand for the carried object. None: as many as cuRobo would take for its size
   (``geometry.automatic_sphere_count``)."""
@@ -80,10 +86,11 @@ class PlannerConfig:
     _positive(
       where, self, "max_acceleration", "max_jerk", "max_attempts", "timeout_s", "batch_size", "ik_seeds",
       "trajopt_seeds", "position_tolerance_m", "rotation_tolerance_deg", "interpolation_dt_s",
-      "symmetry_attempts", "velocity_scale", "acceleration_scale",
+      "max_motion_s", "symmetry_attempts", "velocity_scale", "acceleration_scale",
     )
-    if self.held_object_spheres is not None:
-      _positive(where, self, "held_object_spheres")
+    for name in ("finger_spheres", "held_object_spheres"):
+      if getattr(self, name) is not None:
+        _positive(where, self, name)
     _fraction(where, self, "velocity_scale", "acceleration_scale")
 
 

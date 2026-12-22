@@ -45,11 +45,13 @@ def test_mistakes_name_the_field(tmp_path, change, field):
     load_planning_config(_write(tmp_path, change))
 
 
-def test_sphere_count_may_be_left_to_the_rule(tmp_path):
-  path = _write(tmp_path, lambda d: d["planner"].update(held_object_spheres=None))
-  assert load_planning_config(path).planner.held_object_spheres is None
-  with pytest.raises(ConfigError, match="held_object_spheres"):
-    load_planning_config(_write(tmp_path, lambda d: d["planner"].update(held_object_spheres=0)))
+@pytest.mark.parametrize("name", ["finger_spheres", "held_object_spheres"])
+def test_sphere_counts_may_be_left_to_the_rule(tmp_path, name):
+  for value in (None, 20):
+    path = _write(tmp_path, lambda d, v=value: d["planner"].update({name: v}))
+    assert getattr(load_planning_config(path).planner, name) == value
+  with pytest.raises(ConfigError, match=name):
+    load_planning_config(_write(tmp_path, lambda d: d["planner"].update({name: 0})))
 
 
 def test_overrides_replace_single_values():

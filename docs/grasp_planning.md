@@ -174,6 +174,11 @@ scene or physics ranges.
 - **`robot_model.py`** derives the robot for the planner from the embodiment's MuJoCo model: a URDF,
   collision spheres, joint limits (the policies' soft limits), the speed limits of the Trossen URDF. TCP: `ee_site`, x is the approach,
   the fingers close along y. Its FK agrees with MuJoCo to 1e-15 m. Acceleration limits are published nowhere: `max_acceleration` is a guess.
+  Its spheres fill the MuJoCo collision shapes: 40 per finger (`finger_spheres` overrides it), 54 for the
+  rest. cuRobo grows them by 5 mm for self-collision, so link pairs that are always closer than that are ignored; and the base's
+  are 5 mm smaller for the scene, because it stands on the table.
+- **GPU memory.** cuRobo reserves `batch_size` × `trajopt_seeds` × steps × spheres, several times over. `max_motion_s: 10`
+  makes that 521 steps of 0.02 s instead of its default of 1024 (16 s). A single motion that needs longer is refused.
 - **`geometry.py`**: objects as the convex parts of their decomposition, never one hull. A carried object
   becomes 100 spheres in the gripper (`held_object_spheres`), because cuRobo takes only obstacles as meshes, not
   what moves with the arm. They are up to 2 mm larger than the object in places, and leave up to 8 mm of
@@ -181,7 +186,7 @@ scene or physics ranges.
   the bounding box, 3 to 100. For the tape that is 28, which leave out up to 19 mm: more than the margin.
 - **`planner.py`** is the interface (`update_world`, `solve_ik`, `plan_to_tcp_pose`, `attach_object`,
   `plan_to_object_pose`, `detach_object`, `validate_trajectory`), **`curobo_planner.py`** the solver.
-  Every problem has its own world, so 64 different scenes are solved together. The arm and the
+  Every problem has its own world, so `batch_size` (16) different scenes are solved together. The arm and the
   gripper's body keep a 5 mm margin, the fingers none, or no grasp could be planned. The carried object
   keeps `held_object_margin_m` (10 mm) in the transport, none in the lift and the shaking.
   Spheres already in contact at the start of a motion (an object standing on the table) shrink until
@@ -199,8 +204,9 @@ Nothing attaches the object to the gripper in MuJoCo.
 
 ## Known limits
 
-- **cuRobo has not been run.** Its parser accepts the generated robot, and its scene distances agree with
-  this package's within 3 mm on the CPU. Planning itself, speed and GPU memory are unknown.
+- **cuRobo has not planned a motion for this arm yet.** Its own tests pass on Sockeye's V100s (2026-12-22). The first run
+  of `sbatch/check_planning.sh` there ran out of memory at `batch_size` 64 and refused every goal at 8: the
+  self-collision padding was larger than the gap between links that never touch. Both are changed since, not yet rerun on a GPU.
 - **Contact on the way to the transport goal.** In a small run with the stand-in planner, the tape touching the box or
   ruler (`transport: object_collision`) was the most common failure of the grasps that worked. The one looked at passed
   within 1 mm of the ruler's tip. That was before `held_object_margin_m` and with 96 spheres; no run has been made

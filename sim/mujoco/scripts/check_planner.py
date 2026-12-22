@@ -1,6 +1,6 @@
 """Check the cuRobo planner on this machine before a long run (NVIDIA GPU; about 5 minutes).
 
-  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size 64]
+  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size N]
 
 Compares cuRobo's forward kinematics with MuJoCo's, solves reachable and unreachable goals, checks
 every planned trajectory against the scene's exact collision geometry (independent of cuRobo),
@@ -56,13 +56,14 @@ def main() -> None:
   p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   p.add_argument("--scene", type=Path, default=CONFIGS / "scenes/tape/tabletop_tape_box_ruler_wxai.yaml")
   p.add_argument("--release-task", type=Path, default=CONFIGS / "release/tasks/tape/release_tape.yaml")
-  p.add_argument("--batch-size", type=int, default=64)
+  p.add_argument("--batch-size", type=int, help="overrides planner.batch_size")
   p.add_argument("--problems", type=int, default=256)
   p.add_argument("--device", default="cuda:0")
   args = p.parse_args()
   dev = args.device
   scene, release = load_scene_config(args.scene), load_release_task_config(args.release_task)
   cfg = load_planning_config().with_overrides({"planner.batch_size": args.batch_size}).planner
+  args.batch_size = cfg.batch_size
   t0 = time.perf_counter()
   planner = make_planner(scene, cfg, dev)
   print(f"planner ready after {time.perf_counter() - t0:.0f} s")
@@ -91,8 +92,12 @@ def main() -> None:
     poses = {o.name: compose(base, fixed(o.nominal_pose, k)) for o in scene.objects}
     return World(poses, torch.ones(k, device=dev), torch.full((k,), carriage, device=dev))
 
-  # Goals made from random collision-free postures, so a solution is known to exist.
   carriage = 0.02
+  # The mildest goal: where the arm already is. If this fails, cuRobo sees a collision that is not there.
+  planner.update_world(nominal_world(1, carriage))
+  at_ready = robot.tcp_pose(planner.ready[None])
+  check("IK of the ready pose", bool(planner.solve_ik(at_ready).success.all()), "the arm's own rest posture")
+  # Goals made from random collision-free postures, so a solution is known to exist.
   planner.update_world(nominal_world(40 * n, carriage))
   pool = random_q(40 * n)
   free = planner.validate_trajectory(pool[:, None])
@@ -163,8 +168,10 @@ def main() -> None:
     end = compose(robot.tcp_pose(plan.positions[:, -1]), held)
     e = pose_error(end, goals_k[torch.arange(m, device=dev), chosen])[found]
     check("carried objects arrive", e[:, :3].norm(dim=-1).max().item() < 0.006, f"largest error {e[:, :3].norm(dim=-1).max() * 1e3:.2f} mm")
+  free_bytes, total_bytes = torch.cuda.mem_get_info()
+  print(f"\nbatch size {args.batch_size}: peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB (torch), "
+        f"{(total_bytes - free_bytes) / 2**30:.1f} of {total_bytes / 2**30:.1f} GiB taken on the GPU")  # fmt: skip
   planner.close()
-  print(f"\npeak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB (torch)")
   if failures:
     sys.exit(f"{len(failures)} checks failed: {', '.join(failures)}")
   print("all checks passed")

@@ -4,8 +4,9 @@
 #   conda activate wxai_planning      # docs/grasp_planning.md, "Installing cuRobo"
 #   sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/check_planning.sh
 #
-# Four steps, each reported as PASSED or FAILED at the end of the log:
-#   planner     scripts/check_planner.py: FK against MuJoCo, IK, plans, carried object, throughput
+# These steps, each reported as PASSED or FAILED at the end of the log:
+#   planner_N   scripts/check_planner.py with batch size N: FK against MuJoCo, IK, plans, carried
+#               object, throughput, GPU memory. The largest may run out of memory: that is what it is for
 #   tests       the planner tests on the real cuRobo, and the physics tests of the planning modules
 #   discovery   a small grasp discovery for the tape (results/check_tape)
 #   pictures    its pictures and videos
@@ -57,7 +58,9 @@ step() {
 }
 
 python -c "import curobo, torch, warp; print('curobo', curobo.__version__, 'torch', torch.__version__, 'warp', warp.__version__)"
-step planner python -u scripts/check_planner.py
+for size in 16 32 64; do
+    step planner_$size python -u scripts/check_planner.py --batch-size $size
+done
 step tests python -m pytest -q tests/test_planning_config.py tests/test_planning_geometry.py \
     tests/test_planner_interface.py tests/test_discovery_logic.py tests/test_planning_sim.py
 step discovery python -u scripts/discover_grasps.py --debug --restart \

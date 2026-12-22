@@ -90,7 +90,7 @@ class MotionPlanner(ABC):
     self.cfg = cfg
     self.device = device
     self.emb: EmbodimentCfg = get_embodiment(scene.robot.embodiment)
-    self.robot: RobotModel = robot_model(self.emb)
+    self.robot: RobotModel = robot_model(self.emb, cfg.finger_spheres)
     self.object_name = scene.manipulated_object
     self.parts: dict[str, tuple[ConvexPart, ...]] = {o.name: object_parts(o) for o in scene.objects}
     self.geometry = {n: ObjectGeometry(p, device) for n, p in self.parts.items()}

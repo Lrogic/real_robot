@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 import torch
 
-from mjlab.utils.lab_api.math import quat_apply
+from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.planning.config import GraspEvaluationConfig, GraspSamplingConfig, PlannerConfig
 from tabletop_sim.planning.geometry import ObjectGeometry, automatic_sphere_count, object_geometry, object_parts, pack_spheres
-from tabletop_sim.planning.robot_model import FINGER_LINKS, compose, invert, pose_error, robot_model
+from tabletop_sim.planning.robot_model import BASE_LINK, FINGER_LINKS, compose, invert, pose_error, robot_model
 from tabletop_sim.planning.sampling import Candidates, GeometricFilter, approach_rotation, sample_candidates
 from tabletop_sim.scene.config import load_scene_config
 from tabletop_sim.tasks.grasp.env_cfg import CONFIGS_DIR
@@ -71,6 +71,57 @@ def test_curobo_config_uses_the_tasks_limits(tmp_path):
   assert (soft_low > low).all() and (soft_high < high).all()  # The policies' soft limits.
   assert set(FINGER_LINKS) <= set(kin["collision_link_names"])
   assert (tmp_path / "r.urdf").is_file()
+
+
+def _solver_radii(robot, tmp_path):
+  """What cuRobo adds to each link's spheres: for the scene, and for self-collision."""
+  kin = robot.curobo_config(PlannerConfig(), 40, tmp_path / "r.urdf")["robot_cfg"]["kinematics"]
+  scene = kin["collision_sphere_buffer"]
+  own = {n: scene.get(n, 0.0) + kin["self_collision_buffer"][n] for n in robot.spheres}
+  return scene, own, kin["self_collision_ignore"]
+
+
+@pytest.mark.parametrize("name", ROBOTS)
+def test_the_solvers_padding_leaves_postures_free(name, tmp_path):
+  """Links that are always closer than the padding once made cuRobo refuse every posture."""
+  robot = robot_model(get_embodiment(name))
+  _, own, ignore = _solver_radii(robot, tmp_path)
+  assert all(pad == pytest.approx(0.005) for pad in own.values())
+  lo, hi = robot.soft_limits.T
+  q = lo + (hi - lo) * np.random.default_rng(1).random((1000, 6))
+  q = torch.tensor(np.concatenate((robot.ready[None], q)), dtype=torch.float)
+  touching = torch.zeros(len(q), dtype=torch.bool)
+  for (a, b), gap in robot.link_distances(q).items():
+    if b not in ignore.get(a, ()) and a not in ignore.get(b, ()):
+      touching |= gap < own[a] + own[b]
+  assert not touching[0] and touching.float().mean() < 0.35
+
+
+@pytest.mark.parametrize("path", sorted(SCENES.glob("*/*.yaml")), ids=lambda p: p.stem)
+def test_the_solver_does_not_see_the_base_in_its_table(path, tmp_path):
+  scene = load_scene_config(path)
+  robot = robot_model(get_embodiment(scene.robot.embodiment))
+  pad, _, _ = _solver_radii(robot, tmp_path)
+  spheres = torch.tensor(robot.spheres[BASE_LINK], dtype=torch.float)
+  base = torch.tensor(scene.robot.base_pose, dtype=torch.float)
+  centers = base[:3] + quat_apply(base[3:].expand(len(spheres), 4), spheres[:, :3])
+  for obj in scene.objects:
+    pose = torch.tensor(obj.nominal_pose, dtype=torch.float)
+    local = quat_apply_inverse(pose[3:].expand(len(spheres), 4), centers - pose[:3])
+    gap = object_geometry(obj).signed_distance(local[None])[0] - spheres[:, 3] - pad[BASE_LINK]
+    assert (gap > 0.001).all(), obj.name
+
+
+def test_finger_spheres_stay_inside_and_cover_the_finger():
+  emb = get_embodiment(ROBOTS[0])
+  for robot, count in ((robot_model(emb), 40), (robot_model(emb, 30), 30)):
+    for link in FINGER_LINKS:
+      parts, spheres = tuple(robot.parts[link]), torch.tensor(robot.spheres[link], dtype=torch.float)
+      assert len(spheres) == count
+      assert (spheres[:, 3] <= -ObjectGeometry(parts).signed_distance(spheres[None, :, :3])[0] + 1e-4).all()
+      if count == 40:
+        corners = torch.tensor(np.concatenate([p.vertices for p in parts]), dtype=torch.float)
+        assert (torch.cdist(corners, spheres[:, :3]) - spheres[:, 3]).amin(1).max() < 0.004
 
 
 def test_fingers_open_by_the_total_gap():

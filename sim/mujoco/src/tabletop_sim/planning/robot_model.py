@@ -35,6 +35,11 @@ from tabletop_sim.scene.validation import pose_matrix
 BASE_LINK, TCP_LINK, HELD_LINK = "base_link", "tcp", "attached_object"
 FINGER_LINKS = ("finger_left", "finger_right")
 SELF_COLLISION_BUFFER_M = 0.005
+"""Added to every link's spheres in the solver's self-collision check: they are inscribed, so this
+makes up for the corners they leave out."""
+BASE_STANDS_M = 0.005
+"""The base touches the table it stands on, which the solver would take for a collision in every
+posture: its spheres are this much smaller for the scene (not for self-collision)."""
 
 
 def compose(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -60,8 +65,11 @@ def _spheres_along(a: np.ndarray, b: np.ndarray, r: float) -> list[tuple[np.ndar
   return [(a + (b - a) * (i / n), r) for i in range(n + 1)] if np.linalg.norm(b - a) > 1e-9 else [(a, r)]
 
 
-def geom_spheres(model: mujoco.MjModel, g: int, T: np.ndarray) -> list[tuple[np.ndarray, float]]:
-  """Spheres inside a compiled geom, in the frame ``T`` maps its body frame into."""
+def geom_spheres(
+  model: mujoco.MjModel, g: int, T: np.ndarray, spacing: float = 1.5
+) -> list[tuple[np.ndarray, float]]:
+  """Spheres inside a compiled geom, in the frame ``T`` maps its body frame into. ``spacing``: of a
+  box's, at most this many radii. Up to 2 they leave no more bare between them than at its corners."""
   kind, size = mujoco.mjtGeom(model.geom_type[g]), model.geom_size[g]
   if kind == mujoco.mjtGeom.mjGEOM_MESH:
     packed = pack_spheres((geom_part(model, g, T),), 12)
@@ -82,7 +90,7 @@ def geom_spheres(model: mujoco.MjModel, g: int, T: np.ndarray) -> list[tuple[np.
     r = float(size.min())
     axes = []
     for h in size:
-      n = max(1, int(np.ceil(2 * (h - r) / (1.5 * r))) + 1) if h - r > 1e-6 else 1
+      n = max(1, int(np.ceil(2 * (h - r) / (spacing * r) - 1e-6)) + 1) if h - r > 1e-6 else 1
       axes.append(np.linspace(-(h - r), h - r, n))
     return [(at(p), r) for p in np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)]
   raise ValueError(f"unsupported collision geom type {kind}")
@@ -106,7 +114,7 @@ class GripperGeometry:
 
 
 class RobotModel:
-  def __init__(self, emb: EmbodimentCfg):
+  def __init__(self, emb: EmbodimentCfg, finger_spheres: int | None = None):
     self.emb = emb
     self.mj = m = load_spec(emb).compile()
     name = lambda b: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b)  # noqa: E731
@@ -169,10 +177,14 @@ class RobotModel:
       link = link_of(b)
       inside = np.linalg.inv(frame[link]) @ T(b)
       self.parts[link].append(geom_part(m, g, inside))
-      spheres[link] += geom_spheres(m, g, inside)
-    self.spheres = {
-      n: np.array([[*c, r] for c, r in s]) for n, s in spheres.items() if s
-    }
+      # The fingers' parts are thin, which makes many small spheres.
+      spheres[link] += geom_spheres(m, g, inside, 2.0 if link in FINGER_LINKS else 1.5)
+    self.spheres = {n: np.array([[*c, r] for c, r in s]) for n, s in spheres.items() if s}
+    if finger_spheres is not None:
+      for n in FINGER_LINKS:
+        # Not grown past the finger: a grasp needs it right beside the object.
+        packed = pack_spheres(tuple(self.parts[n]), finger_spheres, max_growth=0.0)
+        self.spheres[n] = packed[packed[:, 3] > 0]
     """``(S, 4)`` collision spheres per link, in its frame. The fingers' are in the last arm link's
     frame with the gripper closed."""
 
@@ -255,11 +267,12 @@ class RobotModel:
   @functools.cached_property
   def self_collision_ignore(self) -> dict[str, list[str]]:
     """Link pairs left out of the self-collision check: neighbours, the gripper's own links, and
-    pairs whose spheres overlap at the ready pose or in most postures (a modelling overlap)."""
+    pairs whose spheres overlap at the ready pose or in most postures (a modelling overlap), with
+    the solver's ``SELF_COLLISION_BUFFER_M`` around each."""
     rng = np.random.default_rng(0)
     q = rng.uniform(self.soft_limits[:, 0], self.soft_limits[:, 1], (400, len(self.ready)))
     q = torch.tensor(np.concatenate((self.ready[None], q)), dtype=torch.float)
-    overlap = {pair: d.numpy() < 0 for pair, d in self.link_distances(q).items()}
+    overlap = {pair: d.numpy() < 2 * SELF_COLLISION_BUFFER_M for pair, d in self.link_distances(q).items()}
     chain = [*self.link_names]
     out: dict[str, list[str]] = {}
     for (a, b), hit in overlap.items():
@@ -337,7 +350,7 @@ class RobotModel:
     links = [n for n in (*self.link_names, *FINGER_LINKS) if n in self.spheres]
     n = len(self.joint_names)
     margins = {name: cfg.collision_margin_m for name in links if name not in FINGER_LINKS}
-    margins[BASE_LINK] = 0.0  # Stands on the table.
+    margins[BASE_LINK] = -BASE_STANDS_M
     return {
       "robot_cfg": {
         "kinematics": {
@@ -363,8 +376,9 @@ class RobotModel:
             }
           },
           "self_collision_ignore": self.self_collision_ignore,
-          # The spheres are inscribed: make up for the corners they leave out.
-          "self_collision_buffer": {name: SELF_COLLISION_BUFFER_M for name in links},
+          # cuRobo (this commit) checks self-collision with the spheres as grown by
+          # collision_sphere_buffer, plus this. The clearance from the scene is not wanted there.
+          "self_collision_buffer": {name: SELF_COLLISION_BUFFER_M - margins.get(name, 0.0) for name in links},
           "cspace": {
             "joint_names": list(self.joint_names),
             "default_joint_position": [float(v) for v in self.ready],
@@ -387,11 +401,11 @@ def pose_error(current: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
 
 @functools.lru_cache(maxsize=8)
-def _robot_model(name: str) -> RobotModel:
+def _robot_model(name: str, finger_spheres: int | None) -> RobotModel:
   from tabletop_sim.embodiments import get_embodiment
 
-  return RobotModel(get_embodiment(name))
+  return RobotModel(get_embodiment(name), finger_spheres)
 
 
-def robot_model(emb: EmbodimentCfg) -> RobotModel:
-  return _robot_model(emb.name)
+def robot_model(emb: EmbodimentCfg, finger_spheres: int | None = None) -> RobotModel:
+  return _robot_model(emb.name, finger_spheres)

@@ -21,13 +21,20 @@ planner:
   max_attempts: 5
   timeout_s: 5.0
 
-  # Problems solved together, each with its own collision world (GPU memory).
-  batch_size: 64
+  # Problems solved together, each with its own collision world. Bounded by GPU memory, which grows
+  # with batch_size x trajopt_seeds x max_motion_s x spheres; check_planner.py prints speed and use.
+  batch_size: 16
   ik_seeds: 32
   trajopt_seeds: 4
   position_tolerance_m: 0.002
   rotation_tolerance_deg: 1.5
   interpolation_dt_s: 0.02
+
+  # Longest single motion (an approach, a lift or a transport); longer ones are refused.
+  max_motion_s: 10.0
+
+  # Spheres that stand for each finger. null: spaced by a fixed rule (40 on the WXAI).
+  finger_spheres: null
 
   # Spheres that stand for the carried object: more follow its shape more closely, but are slower.
   # null: as many as cuRobo's own rule gives (one per 15 cm^3 of the bounding box, 3 to 100).
