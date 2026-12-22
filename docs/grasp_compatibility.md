@@ -195,6 +195,13 @@ already pays the grasp, lift and hold rewards, so PPO stayed: a local optimum. T
 gave no signal beyond about 10 cm, so `reach`, centred on the cup, steered the approach. The
 coarse terms and `w_reach` 0 are the change for round 2.
 
+Round 3 (2026-12-22): the right rim with `weight` 0.5 (the other three keep 1.0). In round 2 the
+near rim hovered at its target without grasping until iteration 100-200, and the right rim was
+still at `grasped_frac` 0 at iteration 280, while a descent check (approach from 6 cm with the
+gripper open, then close and lift) found the left and right rims physically identical. Halving
+the weight makes hovering pay less against the grasp, lift and hold rewards. Trained with seeds
+42 and 1, next to a seed-1 round-2 run at weight 1.0.
+
 ## Training and playback
 
 ```bash

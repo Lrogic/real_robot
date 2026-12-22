@@ -86,7 +86,7 @@
   },
   "grasp_compatibility": {
     "enabled": true,
-    "weight": 1.0,
+    "weight": 0.5,
     "symmetry": "spin_z",
     "canonical_quat": [1.0, 0.0, 0.0, 0.0],
     "target_position": [0.0, -0.0315, 0.016],
