@@ -222,8 +222,8 @@ collapsed. A closed gripper cannot reach a rim target (the wall would be between
 fingertips), and getting there takes opening, rising, crossing the wall and descending, each of
 which lowers the reward on its own. Neither the weight nor 8192 envs changed this.
 
-Round 4 (2026-12-22): `closed_gripper_factor` 0.25 in all four variants, `weight` 1.0 (the right rim
-keeps 0.5 from round 3). At the round-3 hover the gated reward is 0.19 closed against 0.77
+Round 4 (2026-12-22): `closed_gripper_factor` 0.25 in all four variants, `weight` 0.5 in all four
+(the right rim's round-3 value). At the round-3 hover the gated reward is 0.19 closed against 0.77
 open. All five tasks once, plus two more right-rim seeds.
 
 ## Training and playback
