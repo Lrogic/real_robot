@@ -77,6 +77,8 @@ class TrajectoryExecutor:
     self._grip_elapsed = torch.zeros(n, 1, device=dev)
     self.observers: list[Callable[[], None]] = []
     """Called after every control step (recording)."""
+    self.physics_observers: list[Callable[[], None]] = []
+    """Called after every physics step, before derived quantities are refreshed."""
 
   # Whose command it is.
 
@@ -205,6 +207,8 @@ class TrajectoryExecutor:
     env.scene.write_data_to_sim()
     env.sim.step()
     env.scene.update(dt=self._dt)
+    for observer in self.physics_observers:
+      observer()
 
   def follow_plan(self, plan: Plan, **kwargs) -> MotionLog:
     return self.follow(plan.positions, plan.steps, plan.dt, **kwargs)

@@ -168,11 +168,13 @@ class CuroboPlanner(MotionPlanner):
   def _solve_ik(self, ids, tcp_pose, seed):
     self._load(ids, None)
     state, goal = self._batch(seed, tcp_pose)
+    torch.cuda.synchronize(self.device)  # Else the GPU's work is counted where it is waited for.
     t0 = time.perf_counter()
     result = self._planner.ik_solver.solve_pose(goal, current_state=state, return_seeds=1)
     n, dof = len(ids), len(self._names)
     success = result.success.reshape(self.cfg.batch_size, -1)[:n, 0].bool().clone()
     joints = result.solution.reshape(self.cfg.batch_size, -1, dof)[:n, 0][:, self._from_curobo].clone()
+    torch.cuda.synchronize(self.device)
     self.seconds["ik"] += time.perf_counter() - t0
     self.problems["ik"] += n
     return success, joints
@@ -192,6 +194,7 @@ class CuroboPlanner(MotionPlanner):
       for ids in self._chunks(pending):
         self._load(ids, start[ids])
         state, goal = self._batch(start[ids], tcp_pose[ids])
+        torch.cuda.synchronize(self.device)
         t0 = time.perf_counter()
         # Straight joint-space seeds first; the graph search is for what they do not solve.
         result = self._planner.plan_pose(goal, state, max_attempts=1, enable_graph_attempt=0 if attempt else 1)

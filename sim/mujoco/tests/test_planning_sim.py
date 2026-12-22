@@ -8,6 +8,7 @@ with ``pytest -n 3 --dist loadscope``) and the test-only planner plans."""
 import importlib.util
 import math
 import os
+from pathlib import Path
 
 import pytest
 import torch
@@ -16,6 +17,7 @@ from joint_space_planner import JointSpacePlanner
 from scripted_grasp_policy import ScriptedGraspPolicy
 from tabletop_sim.planning.attempt import GraspAttempts, Shakes
 from tabletop_sim.planning.config import PlanningConfig
+from tabletop_sim.planning.contacts import CollisionReport, TracedExecutor, sentence
 from tabletop_sim.planning.executor import TrajectoryExecutor
 from tabletop_sim.planning.planner import make_planner
 from tabletop_sim.planning.robot_model import compose, invert, pose_error
@@ -40,11 +42,21 @@ RELEASE = load_release_task_config(RELEASE_FILE)
 CFG = PlanningConfig().with_overrides({"planner.batch_size": 8})
 # Found by a discovery run: a pinch of the roll's wall, and its gap.
 GOOD, GAP = [-0.0254, -0.01857, 0.01896, 0.80018, 0.16494, 0.33631, -0.4684], 0.046
+COLLISIONS = Path(__file__).parents[1] / "results/test_collisions"
 AWAY = [0.0, 0.0, 0.15, *GOOD[3:]]  # Closes on air above the roll.
 
 
 def make_test_planner(scene, cfg, device):
   return make_planner(scene, cfg, device) if HAS_CUROBO else JointSpacePlanner(scene, cfg, device)
+
+
+def show_collisions(name, executor):
+  """Print every collision of a test's planned motions, and save pictures and videos of them."""
+  report = CollisionReport(SCENE, executor)
+  hits = [(f"motion_{executor.motions.index(m)}_env_{e}", m, e, hit) for m, e, hit in report.all_hits()]
+  for label, _, _, hit in hits:
+    print(f"{name} {label}: {sentence(hit)}")
+  report.save(COLLISIONS / name, hits, videos=12)
 
 
 class TestNominalSim:
@@ -109,7 +121,7 @@ class TestAttempts:
     """A good grasp three times without and three times with the mildest shaking of the configured
     range, one grasp that closes on air, and one with a 25 mm perception error."""
     sim = PlanningSim(SCENE, TASK, 8, DEVICE, 0, randomize=False)
-    planner, executor = make_test_planner(SCENE, CFG.planner, DEVICE), TrajectoryExecutor(sim, CFG.execution)
+    planner, executor = make_test_planner(SCENE, CFG.planner, DEVICE), TracedExecutor(sim, CFG.execution)
     try:
       trials = sim.nominal_trials(8)
       trials.bias[7, 1] = 0.025
@@ -123,6 +135,7 @@ class TestAttempts:
       result = GraspAttempts(sim, planner, executor, CFG, RELEASE.goals).run(
         grasps, torch.full((8,), GAP, device=DEVICE), trials, shakes=shakes
       )
+      show_collisions("attempts", executor)
     finally:
       sim.close()
       planner.close()
@@ -214,6 +227,7 @@ class TestReleaseStarts:
       SCENE, TASK, task, cfg, path, DEVICE, lambda sim: ScriptedGraspPolicy(sim, GOOD), {"policy": "scripted"}, make_test_planner
     )
     generator = make()
+    generator.executor = TracedExecutor(generator.sim, cfg.execution)
     jump = []
     take_over = generator.executor.take_over
 
@@ -226,6 +240,7 @@ class TestReleaseStarts:
 
     generator.executor.take_over = spy
     summary = generator.run()
+    show_collisions("release_starts", generator.executor)
     generator.close()
     assert summary["complete"], summary
     assert max(jump) < 1e-6

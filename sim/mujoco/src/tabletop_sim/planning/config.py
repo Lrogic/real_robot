@@ -20,6 +20,7 @@ from tabletop_sim.scene.config import ConfigError, _check_keys, _number, _vec, r
 
 DEFAULT_PLANNING = CONFIGS_DIR / "planning" / "default.yaml"
 BACKENDS = ("curobo_v2",)
+ARM_SPHERES = ("rule", "curobo")
 
 
 def _positive(where: str, obj: Any, *names: str, zero: bool = False) -> None:
@@ -49,6 +50,9 @@ class PlannerConfig:
   held_object_margin_m: float = 0.010
   """The same for the held object, but only in the transport: a lift starts on the table. The spheres
   leave parts of the object out (up to 8 mm of the tape roll with 100), which this covers too."""
+  finger_margin_m: float = 0.0
+  """The same for the fingers, in the transport only: there they hold the object already and need not
+  come close to anything else."""
   velocity_scale: float = 0.5
   """Of the embodiment's ``joint_velocity_limits``."""
   acceleration_scale: float = 0.5
@@ -58,9 +62,9 @@ class PlannerConfig:
   max_attempts: int = 5
   timeout_s: float = 5.0
   """A batch gets no further attempt once it has taken this long."""
-  batch_size: int = 16
-  """Problems solved together, each with its own collision world. Bounded by GPU memory: 64 did not
-  fit in 32 GB with 1024 steps and 288 spheres per path (see ``max_motion_s``)."""
+  batch_size: int = 8
+  """Problems solved together, each with its own collision world. On a 32 GB V100, 8 took 9 GiB, 16
+  took 17 at the same speed, and 32 did not fit."""
   ik_seeds: int = 32
   trajopt_seeds: int = 4
   position_tolerance_m: float = 0.002
@@ -69,6 +73,9 @@ class PlannerConfig:
   max_motion_s: float = 10.0
   """Longest single motion (an approach, a lift or a transport); a goal that needs longer is refused.
   The GPU holds this much of every path that is tried, whatever its length."""
+  arm_spheres: str = "rule"
+  """Where the arm links' spheres come from: ``rule`` (``robot_model.geom_spheres``) or ``curobo``
+  (its fit, saved by ``scripts/fit_arm_spheres.py``)."""
   finger_spheres: int | None = None
   """Spheres that stand for each finger. None: ``robot_model.geom_spheres``' rule (40 on the WXAI)."""
   held_object_spheres: int | None = 100
@@ -82,7 +89,9 @@ class PlannerConfig:
     where = "planning.planner"
     if self.backend not in BACKENDS:
       raise ConfigError(f"{where}.backend must be one of {BACKENDS}, got {self.backend!r}")
-    _positive(where, self, "collision_margin_m", "held_object_margin_m", zero=True)
+    if self.arm_spheres not in ARM_SPHERES:
+      raise ConfigError(f"{where}.arm_spheres must be one of {ARM_SPHERES}, got {self.arm_spheres!r}")
+    _positive(where, self, "collision_margin_m", "held_object_margin_m", "finger_margin_m", zero=True)
     _positive(
       where, self, "max_acceleration", "max_jerk", "max_attempts", "timeout_s", "batch_size", "ik_seeds",
       "trajopt_seeds", "position_tolerance_m", "rotation_tolerance_deg", "interpolation_dt_s",

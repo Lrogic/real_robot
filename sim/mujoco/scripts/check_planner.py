@@ -1,10 +1,11 @@
 """Check the cuRobo planner on this machine before a long run (NVIDIA GPU; about 5 minutes).
 
-  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size N]
+  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size N] [--memory]
 
 Compares cuRobo's forward kinematics with MuJoCo's, solves reachable and unreachable goals, checks
-every planned trajectory against the scene's exact collision geometry (independent of cuRobo),
-carries the object to the transport goal, and reports the throughput. Exits with 1 if a check fails.
+the planned trajectories against MuJoCo's own collision shapes, carries the object to the transport
+goal, and reports the throughput, where the time goes and the GPU memory (--memory: held by which
+lines of cuRobo). Exits with 1 if a check fails.
 """
 
 from __future__ import annotations
@@ -20,11 +21,14 @@ import numpy as np
 import torch
 
 from tabletop_sim.planning.config import load_planning_config
+from tabletop_sim.planning.contacts import RealShapes, path_gaps
 from tabletop_sim.planning.planner import IK, World, make_planner
+from tabletop_sim.planning.rendering import SceneRenderer
 from tabletop_sim.planning.robot_model import TCP_LINK, RobotModel, compose, invert, pose_error
 from tabletop_sim.planning.transport import plan_transport, symmetric_goals
 from tabletop_sim.scene.config import load_scene_config
 from tabletop_sim.scene.release_config import load_release_task_config
+from tabletop_sim.scene.validation import pose_matrix
 from tabletop_sim.tasks.common.mdp.symmetry import goal_in_world
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
@@ -52,21 +56,90 @@ def mujoco_tcp(robot: RobotModel, q: np.ndarray) -> np.ndarray:
   return np.array(out)
 
 
+def real_touches(shapes: RealShapes, paths: list[np.ndarray], held: list | None = None) -> tuple[int, str]:
+  """How many joint paths touch the scene by MuJoCo's collision shapes, and what touches how deep.
+  Contacts of the arm with itself are not looked at."""
+  worst = []
+  for i, path in enumerate(paths):
+    gap = min((g for _, g in path_gaps(shapes, path, None if held is None else held[i])), key=lambda g: g.distance)
+    if gap.distance < 0:
+      worst.append(gap)
+  names = Counter(f"{g.part} on {g.obstacle}" for g in worst)
+  deepest = max((-g.distance for g in worst), default=0.0) * 1e3
+  return len(worst), f"{len(worst)} of {len(paths)} touch, by {deepest:.1f} mm at most {dict(names) if names else ''}"
+
+
+def memory_by_line(snapshot: dict) -> tuple[Counter[str], Counter[str]]:
+  """Bytes held now, and at the fullest moment of the recorded history, by the innermost lines of
+  cuRobo and of this package that asked for them."""
+
+  def where(entry: dict) -> str:
+    frames = [f for f in entry.get("frames", []) if "curobo" in f["filename"] or "tabletop_sim" in f["filename"]]
+    names = [f"{f['filename'].replace(chr(92), '/').split('/')[-1]}:{f['line']} {f['name']}" for f in frames[:4]]
+    return " < ".join(names) or "unknown"
+
+  now: Counter[str] = Counter()
+  for segment in snapshot["segments"]:
+    for block in segment["blocks"]:
+      if block["state"] == "active_allocated":
+        now[where(block)] += block["size"]
+  # Backwards from now, because the oldest events may be missing.
+  events = [e for t in snapshot.get("device_traces", []) for e in t if e["action"] in ("alloc", "free_completed")]
+  total = fullest = sum(now.values())
+  at = len(events)
+  for k in range(len(events) - 1, -1, -1):
+    total += events[k]["size"] * (1 if events[k]["action"] == "free_completed" else -1)
+    if total > fullest:
+      fullest, at = total, k
+  # A free is recorded with the lines that freed it: look up who had asked for that address.
+  asked: dict[int, str] = {}
+  peak = Counter(now)
+  for k, e in enumerate(events):
+    if e["action"] == "alloc":
+      asked[e["addr"]] = where(e)
+    if k >= at:
+      peak[asked.get(e["addr"], "unknown")] += e["size"] * (1 if e["action"] == "free_completed" else -1)
+  return now, peak
+
+
+def report_memory(top: int = 15) -> None:
+  try:
+    now, peak = memory_by_line(torch.cuda.memory._snapshot())
+  except Exception as error:  # Private functions of torch: never worth losing the check for.
+    print(f"no memory report: {error!r}")
+    return
+  for title, held in (("now", now), ("at the fullest moment", peak)):
+    print(f"\nGPU memory {title}: {sum(held.values()) / 2**30:.2f} GiB, by who asked for it")
+    for where, size in held.most_common(top):
+      print(f"  {size / 2**30:6.2f} GiB  {where}")
+
+
 def main() -> None:
   p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   p.add_argument("--scene", type=Path, default=CONFIGS / "scenes/tape/tabletop_tape_box_ruler_wxai.yaml")
   p.add_argument("--release-task", type=Path, default=CONFIGS / "release/tasks/tape/release_tape.yaml")
   p.add_argument("--batch-size", type=int, help="overrides planner.batch_size")
   p.add_argument("--problems", type=int, default=256)
+  p.add_argument("--memory", action="store_true", help="list what holds the GPU memory")
   p.add_argument("--device", default="cuda:0")
   args = p.parse_args()
   dev = args.device
   scene, release = load_scene_config(args.scene), load_release_task_config(args.release_task)
   cfg = load_planning_config().with_overrides({"planner.batch_size": args.batch_size}).planner
   args.batch_size = cfg.batch_size
+  if args.memory:
+    torch.cuda.memory._record_memory_history(enabled="all", context="all", stacks="python", max_entries=200_000)
   t0 = time.perf_counter()
   planner = make_planner(scene, cfg, dev)
   print(f"planner ready after {time.perf_counter() - t0:.0f} s")
+  if args.memory:
+    report_memory()
+    torch.cuda.memory._record_memory_history(enabled=None)
+  view = SceneRenderer(scene, 64, 64)  # Every object at its nominal pose.
+  mujoco.mj_forward(view.model, view.data)
+  shapes = RealShapes(scene, view.model)
+  shapes.set_state(view.data.qpos, view.data.mocap_pos, view.data.mocap_quat)
+  view.close()
   robot, n = planner.robot, args.problems
   g = torch.Generator().manual_seed(0)
   lo, hi = planner.limits[:, 0], planner.limits[:, 1]
@@ -98,9 +171,12 @@ def main() -> None:
   at_ready = robot.tcp_pose(planner.ready[None])
   check("IK of the ready pose", bool(planner.solve_ik(at_ready).success.all()), "the arm's own rest posture")
   # Goals made from random collision-free postures, so a solution is known to exist.
-  planner.update_world(nominal_world(40 * n, carriage))
   pool = random_q(40 * n)
-  free = planner.validate_trajectory(pool[:, None])
+  free = []
+  for ids in torch.arange(len(pool), device=dev).split(1024):
+    planner.update_world(nominal_world(len(ids), carriage))
+    free.append(planner.validate_trajectory(pool[ids, None]))
+  free = torch.cat(free)
   pool = pool[free][:n]
   k = len(pool)
   check("collision-free postures to aim for", k == n, f"{int(free.sum())} of {40 * n} random postures are free")
@@ -113,8 +189,10 @@ def main() -> None:
   e = pose_error(robot.tcp_pose(ik.joints), goals)[ik.success]
   check("IK of reachable goals", ik.success.float().mean().item() > 0.9,
         f"{int(ik.success.sum())} of {k}, {k / seconds:.0f}/s, largest error {e[:, :3].norm(dim=-1).max() * 1e3:.2f} mm")  # fmt: skip
-  valid = planner.validate_trajectory(ik.joints[:, None])[ik.success]
-  check("IK solutions are free by the exact geometry", valid.float().mean().item() > 0.97, f"{int(valid.sum())} of {len(valid)}")
+  shapes.set_arm(robot.ready, carriage)
+  found = ik.joints[ik.success].cpu().numpy().astype(float)
+  touch, detail = real_touches(shapes, list(found[:, None]))
+  check("IK solutions touch nothing in MuJoCo", touch <= 0.03 * len(found), detail)
 
   start = planner.ready.expand(k, -1)
   t0 = time.perf_counter()
@@ -123,8 +201,9 @@ def main() -> None:
   check("plans from the ready pose", plan.success.float().mean().item() > 0.8,
         f"{int(plan.success.sum())} of {k}, {k / seconds:.1f}/s, mean duration "
         f"{plan.duration[plan.success].mean():.2f} s, failures {dict(Counter(plan.reason[plan.reason != '']))}")  # fmt: skip
-  valid = planner.validate_trajectory(plan.positions)[plan.success]
-  check("planned paths are free by the exact geometry", valid.float().mean().item() > 0.95, f"{int(valid.sum())} of {len(valid)}")
+  paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::2] for i in plan.success.nonzero().squeeze(-1).tolist()]
+  touch, detail = real_touches(shapes, paths)
+  check("planned paths touch nothing in MuJoCo", touch <= 0.05 * len(paths), detail)
   v = plan.positions.diff(dim=1).abs().amax((0, 1)) / plan.dt
   top = torch.tensor(robot.velocity_limits, device=dev) * cfg.velocity_scale
   check("planned speeds", bool((v <= 1.02 * top).all()), f"{[round(x, 2) for x in v.tolist()]} of {[round(x, 2) for x in top.tolist()]} rad/s")
@@ -162,12 +241,18 @@ def main() -> None:
   print(f"      carrying with random grasps: {int(found.sum())} of {m} plans, {m / seconds:.1f}/s, {plan.reason[(~found).cpu().numpy()][:5]}")
   check("some transports are found", bool(found.any()), f"{int(found.sum())} of {m}")
   if bool(found.any()):
-    planner.attach_object(held)  # Judged without the margin.
-    valid = planner.validate_trajectory(plan.positions)[found]
-    check("carried objects clear the scene by the exact geometry", valid.float().mean().item() > 0.95, f"{int(valid.sum())} of {len(valid)}")
+    shapes.set_arm(robot.ready, 0.01)
+    rows = found.nonzero().squeeze(-1).tolist()
+    paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::2] for i in rows]
+    in_tcp = [(T[:3, 3], T[:3, :3]) for T in (pose_matrix(tuple(held[i].tolist())) for i in rows)]
+    touch, detail = real_touches(shapes, paths, in_tcp)
+    check("carrying touches nothing in MuJoCo", touch <= 0.05 * len(paths), detail)
     end = compose(robot.tcp_pose(plan.positions[:, -1]), held)
     e = pose_error(end, goals_k[torch.arange(m, device=dev), chosen])[found]
     check("carried objects arrive", e[:, :3].norm(dim=-1).max().item() < 0.006, f"largest error {e[:, :3].norm(dim=-1).max() * 1e3:.2f} mm")
+  spent, count = planner.seconds, planner.problems
+  print(f"\ntime: loading worlds {spent['world']:.1f} s, IK {spent['ik']:.1f} s for {count['ik']} goals, "
+        f"planning {spent['plan']:.1f} s for {count['plan']} goals")  # fmt: skip
   free_bytes, total_bytes = torch.cuda.mem_get_info()
   print(f"\nbatch size {args.batch_size}: peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB (torch), "
         f"{(total_bytes - free_bytes) / 2**30:.1f} of {total_bytes / 2**30:.1f} GiB taken on the GPU")  # fmt: skip

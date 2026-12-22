@@ -90,7 +90,7 @@ class MotionPlanner(ABC):
     self.cfg = cfg
     self.device = device
     self.emb: EmbodimentCfg = get_embodiment(scene.robot.embodiment)
-    self.robot: RobotModel = robot_model(self.emb, cfg.finger_spheres)
+    self.robot: RobotModel = robot_model(self.emb, cfg.finger_spheres, cfg.arm_spheres)
     self.object_name = scene.manipulated_object
     self.parts: dict[str, tuple[ConvexPart, ...]] = {o.name: object_parts(o) for o in scene.objects}
     self.geometry = {n: ObjectGeometry(p, device) for n, p in self.parts.items()}
@@ -104,6 +104,8 @@ class MotionPlanner(ABC):
     """``(N, 7)`` pose of the carried object in the TCP frame; None when nothing is carried."""
     self.held_margin = 0.0
     """Extra clearance (m) of the carried object."""
+    self.finger_margin = 0.0
+    """The same of the fingers that carry it."""
 
   # World.
 
@@ -114,16 +116,17 @@ class MotionPlanner(ABC):
     self.world = world
     self.detach_object()
 
-  def attach_object(self, tcp_to_object: torch.Tensor, margin: float = 0.0) -> None:
-    """The object moves with the gripper from now on, ``margin`` (m) clear of everything else. Where
-    it is closer than that at the start of a motion, the margin gives way (``gripper_spheres``)."""
+  def attach_object(self, tcp_to_object: torch.Tensor, margin: float = 0.0, finger_margin: float = 0.0) -> None:
+    """The object moves with the gripper from now on, ``margin`` (m) clear of everything else, and the
+    fingers ``finger_margin``. Where they are closer than that at the start of a motion, the margin
+    gives way (``gripper_spheres``)."""
     assert self.world is not None
     if len(tcp_to_object) != len(self.world):
       raise ValueError(f"{len(tcp_to_object)} grasps for {len(self.world)} worlds")
-    self.tcp_to_object, self.held_margin = tcp_to_object, margin
+    self.tcp_to_object, self.held_margin, self.finger_margin = tcp_to_object, margin, finger_margin
 
   def detach_object(self) -> None:
-    self.tcp_to_object, self.held_margin = None, 0.0
+    self.tcp_to_object, self.held_margin, self.finger_margin = None, 0.0, 0.0
 
   @property
   def _obstacles(self) -> list[str]:
@@ -172,6 +175,7 @@ class MotionPlanner(ABC):
     for k, name in enumerate(FINGER_LINKS):
       s = torch.tensor(self.robot.spheres[name], dtype=torch.float, device=self.device).expand(len(ids), -1, 4).clone()
       s[..., :3] += shift[:, k, None]
+      s[..., 3] += self.finger_margin
       out[name] = s
     held = self.held_spheres(ids)
     if held is not None:
@@ -236,6 +240,7 @@ class MotionPlanner(ABC):
     """``(N,)``: whether ``(N, T, 6)`` joint paths keep to the joint limits, to the velocity and
     acceleration limits when sampled every ``dt`` (``full_speed``: the arm's own, not the share of
     them plans use), and clear of the world and of the arm itself.
+    What touches at the start of a path may go on doing so (``gripper_spheres``).
     Computed from the robot and object geometry, not by the solver; slightly strict beside edges."""
     n, t, dof = positions.shape
     slack = 1e-4
@@ -249,7 +254,8 @@ class MotionPlanner(ABC):
       ok &= (v.abs() <= top * 1.01).flatten(1).all(1)
       ok &= (a.abs() <= self.cfg.max_acceleration * force * 1.05).flatten(1).all(1)
     rows = torch.arange(n, device=self.device)
-    special = self.gripper_spheres(rows, positions[:, 0])
+    # A single posture is no start to move away from: nothing gives way there.
+    special = self.gripper_spheres(rows, positions[:, 0] if t > 1 else None)
     ignore = self.robot.self_collision_ignore
     last = self.robot.link_names[-1]
     for k in range(t):

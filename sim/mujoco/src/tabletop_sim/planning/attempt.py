@@ -210,7 +210,7 @@ class GraspAttempts:
     seen = sim.perceived(sim.object_pose, 2)
     moved = transport_held_object(
       sim, sim.goal_pose(self.transport_goal), planner, executor, self.transport_limits, None, alive, seen,
-      margin=cfg.planner.held_object_margin_m,
+      margin=cfg.planner.held_object_margin_m, finger_margin=cfg.planner.finger_margin_m,
     )
     note("transport_planned", moved.plan.success, alive)
     note("transported", moved.success, alive)

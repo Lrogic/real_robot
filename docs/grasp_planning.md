@@ -18,8 +18,9 @@ Code: `sim/mujoco/src/tabletop_sim/planning/`. None of this runs on the real arm
 
 **Status (2026-12-22).** Everything around the planner was tested physically on a machine without a
 GPU, with a small stand-in planner from the tests (`tests/joint_space_planner.py`). cuRobo itself
-needs CUDA and **has not been run**: run `sbatch/check_planning.sh` first. No discovery has been
-run at full scale, and no policy trained from its result.
+needs CUDA and runs on Sockeye's V100s: a small discovery finished there, but carrying still touches
+the scene too often ("Known limits"). No discovery has been run at full scale, and no policy trained
+from its result.
 
 ## The workflow
 
@@ -58,7 +59,7 @@ python scripts/train.py --skill release --scene configs/scenes/tape/tabletop_tap
     --task configs/release/tasks/tape/release_tape.yaml --agent.experiment-name release_tape_hang
 ```
 
-On the cluster: `sbatch/check_planning.sh`, `discover_grasps.sh` and `generate_release_starts.sh`.
+On the cluster: `sbatch/check_planning.sh`, `check_transport.sh` (why carrying touches things), `discover_grasps.sh` and `generate_release_starts.sh`.
 Discovery and start generation save as they go: started again with the same settings, they continue.
 With other settings they refuse, unless `--restart` discards the old run.
 
@@ -177,8 +178,17 @@ scene or physics ranges.
   Its spheres fill the MuJoCo collision shapes: 40 per finger (`finger_spheres` overrides it), 54 for the
   rest. cuRobo grows them by 5 mm for self-collision, so link pairs that are always closer than that are ignored; and the base's
   are 5 mm smaller for the scene, because it stands on the table.
-- **GPU memory.** cuRobo reserves `batch_size` × `trajopt_seeds` × steps × spheres, several times over. `max_motion_s: 10`
-  makes that 521 steps of 0.02 s instead of its default of 1024 (16 s). A single motion that needs longer is refused.
+- **cuRobo's own sphere fit** (MorphIt; runs on the CPU too) takes the count as a maximum and prefers few large spheres. Compared on
+  2026-12-22, tape scene, 6000 random postures against MuJoCo's contacts: for the arm links it misses 1 of 1809 collisions
+  with 43 spheres, the rule 12 with 54; it refuses 1.3% of the free postures, the rule 0.7%. `arm_spheres: curobo` uses it. On a finger
+  it gives 6 spheres that stick out 10 mm on each side, on the tape 26 that stick out 14 mm, and it fills the cup, so those keep ours.
+- **GPU memory.** Measured on a 32 GB V100 (2026-12-22): `batch_size` 8 took 9.1 GiB, 16 took 16.7, 32 did not fit, and 16
+  was no faster than 8, so 8 is the default. What holds it is not known yet: `check_planner.py --memory` lists it by the
+  lines of cuRobo that asked. `max_motion_s: 10` gives paths of 521 steps of 0.02 s; a motion that needs longer is refused.
+- **`contacts.py`** measures distances between MuJoCo's own collision shapes, and says what touched what in a motion: the
+  force, the overlap, when, and whether the plan already touched there or the arm left a clear plan. `check_planner.py`
+  judges the plans with it, not with the planner's spheres. MuJoCo's `mj_geomDistance` returns 0 for about 2% of the box pairs
+  that are really centimetres apart; `RealShapes._distance` works around it.
 - **`geometry.py`**: objects as the convex parts of their decomposition, never one hull. A carried object
   becomes 100 spheres in the gripper (`held_object_spheres`), because cuRobo takes only obstacles as meshes, not
   what moves with the arm. They are up to 2 mm larger than the object in places, and leave up to 8 mm of
@@ -186,9 +196,10 @@ scene or physics ranges.
   the bounding box, 3 to 100. For the tape that is 28, which leave out up to 19 mm: more than the margin.
 - **`planner.py`** is the interface (`update_world`, `solve_ik`, `plan_to_tcp_pose`, `attach_object`,
   `plan_to_object_pose`, `detach_object`, `validate_trajectory`), **`curobo_planner.py`** the solver.
-  Every problem has its own world, so `batch_size` (16) different scenes are solved together. The arm and the
+  Every problem has its own world, so `batch_size` (8) different scenes are solved together. The arm and the
   gripper's body keep a 5 mm margin, the fingers none, or no grasp could be planned. The carried object
-  keeps `held_object_margin_m` (10 mm) in the transport, none in the lift and the shaking.
+  keeps `held_object_margin_m` (10 mm) in the transport, none in the lift and the shaking. `finger_margin_m` (0) does the
+  same for the fingers.
   Spheres already in contact at the start of a motion (an object standing on the table) shrink until
   they are clear.
 - **`executor.py`** writes joint position targets every physics step (`command_hz` for a slower rate),
@@ -204,14 +215,17 @@ Nothing attaches the object to the gripper in MuJoCo.
 
 ## Known limits
 
-- **cuRobo has not planned a motion for this arm yet.** Its own tests pass on Sockeye's V100s (2026-12-22). The first run
-  of `sbatch/check_planning.sh` there ran out of memory at `batch_size` 64 and refused every goal at 8: the
-  self-collision padding was larger than the gap between links that never touch. Both are changed since, not yet rerun on a GPU.
+- **Some transports planned by cuRobo touch the scene, and the cause is open.** On Sockeye (2026-12-22, `check_planning.sh`)
+  the small discovery found 5 robust grasps of 2000 candidates, but the two physics tests failed: in the start generation 13 of
+  36 transports ended in `robot_collision`. `sbatch/check_transport.sh` carries the tape through the same situations as now, with
+  5 mm for the fingers, with that and cuRobo's arm spheres, and with 5 mm at half the speed, and reports every contact. Not run yet.
 - **Contact on the way to the transport goal.** In a small run with the stand-in planner, the tape touching the box or
   ruler (`transport: object_collision`) was the most common failure of the grasps that worked. The one looked at passed
   within 1 mm of the ruler's tip. That was before `held_object_margin_m` and with 96 spheres; no run has been made
-  since. The fingers still have no margin, and the arm lags its targets by up to 0.04 rad: if contact
-  stays common, lower `velocity_scale` or raise the margin.
+  since with that planner.
+- **The arm does not stay on its planned path.** In three transports with the stand-in planner (2026-12-22, `velocity_scale` 0.5)
+  joints 0 to 2 lagged their targets by up to 0.1 rad, the others less, so the TCP ran 7, 15 and 18 mm beside the path while it
+  moved, and was back on it at the end. That is more than any margin here. `check_transport.py` prints it for cuRobo's plans.
 - **A transport goal must be clear of the scene by `held_object_margin_m`**, or no plan exists. The tape's is 27 mm
   clear; about 3% of its perturbed goals (`transport_goal_noise`) are not clear enough, so start generation uses
   another draw for those.

@@ -10,6 +10,8 @@ instead of needing one robot model per opening.
 from __future__ import annotations
 
 import functools
+import hashlib
+import json
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,12 +36,18 @@ from tabletop_sim.scene.validation import pose_matrix
 
 BASE_LINK, TCP_LINK, HELD_LINK = "base_link", "tcp", "attached_object"
 FINGER_LINKS = ("finger_left", "finger_right")
+ARM_SPHERES_FILE = Path(__file__).resolve().parents[3] / "configs" / "planning" / "arm_spheres.json"
 SELF_COLLISION_BUFFER_M = 0.005
 """Added to every link's spheres in the solver's self-collision check: they are inscribed, so this
 makes up for the corners they leave out."""
 BASE_STANDS_M = 0.005
 """The base touches the table it stands on, which the solver would take for a collision in every
 posture: its spheres are this much smaller for the scene (not for self-collision)."""
+
+
+def parts_key(parts: Sequence[ConvexPart]) -> str:
+  """Identifies a link's collision shapes, whatever the robot is called."""
+  return hashlib.sha1(b"".join(np.round(p.vertices * 1e5).astype(np.int64).tobytes() for p in parts)).hexdigest()[:16]
 
 
 def compose(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -114,7 +122,7 @@ class GripperGeometry:
 
 
 class RobotModel:
-  def __init__(self, emb: EmbodimentCfg, finger_spheres: int | None = None):
+  def __init__(self, emb: EmbodimentCfg, finger_spheres: int | None = None, arm_spheres: str = "rule"):
     self.emb = emb
     self.mj = m = load_spec(emb).compile()
     name = lambda b: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b)  # noqa: E731
@@ -180,6 +188,13 @@ class RobotModel:
       # The fingers' parts are thin, which makes many small spheres.
       spheres[link] += geom_spheres(m, g, inside, 2.0 if link in FINGER_LINKS else 1.5)
     self.spheres = {n: np.array([[*c, r] for c, r in s]) for n, s in spheres.items() if s}
+    if arm_spheres == "curobo":
+      fitted = json.loads(ARM_SPHERES_FILE.read_text(encoding="utf-8"))
+      for n in self.fitted_links:
+        key = parts_key(self.parts[n])
+        if key not in fitted:
+          raise ValueError(f"{ARM_SPHERES_FILE.name} has no fit of {emb.name}'s {n}: run scripts/fit_arm_spheres.py")
+        self.spheres[n] = np.array(fitted[key]["spheres"])
     if finger_spheres is not None:
       for n in FINGER_LINKS:
         # Not grown past the finger: a grasp needs it right beside the object.
@@ -187,6 +202,11 @@ class RobotModel:
         self.spheres[n] = packed[packed[:, 3] > 0]
     """``(S, 4)`` collision spheres per link, in its frame. The fingers' are in the last arm link's
     frame with the gripper closed."""
+
+  @property
+  def fitted_links(self) -> list[str]:
+    """The links whose spheres cuRobo can fit."""
+    return [n for n in self.link_names if n != BASE_LINK and self.parts[n]]
 
   # Gripper.
 
@@ -401,11 +421,11 @@ def pose_error(current: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
 
 @functools.lru_cache(maxsize=8)
-def _robot_model(name: str, finger_spheres: int | None) -> RobotModel:
+def _robot_model(name: str, finger_spheres: int | None, arm_spheres: str) -> RobotModel:
   from tabletop_sim.embodiments import get_embodiment
 
-  return RobotModel(get_embodiment(name), finger_spheres)
+  return RobotModel(get_embodiment(name), finger_spheres, arm_spheres)
 
 
-def robot_model(emb: EmbodimentCfg, finger_spheres: int | None = None) -> RobotModel:
-  return _robot_model(emb.name, finger_spheres)
+def robot_model(emb: EmbodimentCfg, finger_spheres: int | None = None, arm_spheres: str = "rule") -> RobotModel:
+  return _robot_model(emb.name, finger_spheres, arm_spheres)

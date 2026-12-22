@@ -10,7 +10,7 @@ import torch
 from joint_space_planner import JointSpacePlanner
 from tabletop_sim.planning.config import PlannerConfig
 from tabletop_sim.planning.planner import IK, PATH, START, World, make_planner
-from tabletop_sim.planning.robot_model import compose, invert, pose_error
+from tabletop_sim.planning.robot_model import FINGER_LINKS, compose, invert, pose_error
 from tabletop_sim.planning.transport import nearby_goals, plan_transport, symmetric_goals
 from tabletop_sim.scene.config import load_scene_config
 from tabletop_sim.tasks.common.mdp.symmetry import rotation_angle
@@ -193,6 +193,31 @@ def test_validation_catches_self_collision_limits_and_speed(planner):
   t = torch.linspace(0, 1, 20, device=planner.device)[None, :, None]
   path = q + t * torch.tensor([0.3, 0, 0, 0, 0, 0], device=planner.device)
   assert not planner.validate_trajectory(path, dt=0.001).any()
+
+
+def test_a_single_posture_with_a_finger_in_the_table_is_not_free(planner):
+  """Only a path may start in contact: a posture is judged with the fingers at full size."""
+  g = torch.Generator().manual_seed(2)
+  lo, hi = planner.limits.T
+  q = lo + (hi - lo) * torch.rand(400, 6, generator=g).to(planner.device)
+  planner.update_world(world(planner, len(q)))
+  centers, rows = planner.robot.sphere_centers(q, planner.world.carriage), torch.arange(len(q), device=planner.device)
+  deep = torch.zeros(len(q), dtype=torch.bool, device=planner.device)
+  for name in FINGER_LINKS:
+    radius = torch.tensor(planner.robot.spheres[name][:, 3], dtype=torch.float, device=planner.device)
+    deep |= (planner.world_distance(centers[name], rows) < radius).any(1)
+  assert deep.any() and not planner.validate_trajectory(q[:, None])[deep].any()
+
+
+def test_fingers_keep_their_clearance_only_while_carrying(planner):
+  planner.update_world(world(planner, 1, 0.01))
+  ids = torch.zeros(1, dtype=torch.long, device=planner.device)
+  radii = lambda: planner.gripper_spheres(ids, None)["finger_left"][0, :, 3].clone()  # noqa: E731
+  plain = radii()
+  planner.attach_object(fixed(planner, [0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1), 0.01, 0.005)
+  assert torch.allclose(radii(), plain + 0.005)
+  planner.detach_object()
+  assert torch.equal(radii(), plain)
 
 
 def test_transport_takes_the_first_destination_it_can_reach(planner):

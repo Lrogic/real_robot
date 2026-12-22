@@ -5,9 +5,10 @@
 #   sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/check_planning.sh
 #
 # These steps, each reported as PASSED or FAILED at the end of the log:
-#   planner_N   scripts/check_planner.py with batch size N: FK against MuJoCo, IK, plans, carried
-#               object, throughput, GPU memory. The largest may run out of memory: that is what it is for
+#   planner     scripts/check_planner.py: FK against MuJoCo, IK, plans, carried object, throughput,
+#               GPU memory
 #   tests       the planner tests on the real cuRobo, and the physics tests of the planning modules
+#               (results/test_collisions: pictures and videos of what touched something in them)
 #   discovery   a small grasp discovery for the tape (results/check_tape)
 #   pictures    its pictures and videos
 # If something fails, send back this log and results/check_tape/summary.json.
@@ -58,9 +59,7 @@ step() {
 }
 
 python -c "import curobo, torch, warp; print('curobo', curobo.__version__, 'torch', torch.__version__, 'warp', warp.__version__)"
-for size in 16 32 64; do
-    step planner_$size python -u scripts/check_planner.py --batch-size $size
-done
+step planner python -u scripts/check_planner.py
 step tests python -m pytest -q tests/test_planning_config.py tests/test_planning_geometry.py \
     tests/test_planner_interface.py tests/test_discovery_logic.py tests/test_planning_sim.py
 step discovery python -u scripts/discover_grasps.py --debug --restart \

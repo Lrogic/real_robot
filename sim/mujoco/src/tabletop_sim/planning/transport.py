@@ -173,6 +173,7 @@ def transport_held_object(
   max_force: float | None = None,
   hold_steps: int = 0,
   margin: float = 0.0,
+  finger_margin: float = 0.0,
 ) -> TransportResult:
   """Carry the object each active env holds to ``goal`` (``(N, 7)``, base frame) or an equivalent
   pose under ``symmetry`` (the object's own by default), and check physically that it got there,
@@ -180,7 +181,8 @@ def transport_held_object(
 
   ``seen_object_pose``: where the planner thinks the object is; by default where it is. Success is
   always judged by the actual pose. ``hold_steps``: control steps at the end during which it must
-  stay grasped and at the destination. ``margin``: clearance (m) the plan keeps around the object."""
+  stay grasped and at the destination. ``margin`` and ``finger_margin``: clearance (m) the plan
+  keeps around the object and the fingers."""
   n, dev = sim.num_envs, sim.device
   active = torch.ones(n, dtype=torch.bool, device=dev) if active is None else active
   symmetry = sim.scene.manipulated.symmetry if symmetry is None else symmetry
@@ -197,7 +199,7 @@ def transport_held_object(
     goals = symmetric_goals(goal, seen[:, 3:], symmetry, planner.cfg.symmetry_attempts)
 
   planner.update_world(sim.world(seen, sim.carriage))
-  planner.attach_object(compose(invert(tcp), seen), margin)
+  planner.attach_object(compose(invert(tcp), seen), margin, finger_margin)
   start = sim.arm_joints
   plan, chosen = plan_transport(planner, start, goals, active)
   planner.detach_object()

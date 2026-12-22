@@ -12,6 +12,9 @@ planner:
   # the lift and the shaking. It also covers what the spheres below leave out of the object.
   held_object_margin_m: 0.010
 
+  # Extra clearance (m) of the fingers on the way to the transport goal, and at it.
+  finger_margin_m: 0.0
+
   # Shares of the joint velocity limits (embodiment) and of max_acceleration (rad/s^2).
   velocity_scale: 0.5
   acceleration_scale: 0.5
@@ -21,9 +24,9 @@ planner:
   max_attempts: 5
   timeout_s: 5.0
 
-  # Problems solved together, each with its own collision world. Bounded by GPU memory, which grows
-  # with batch_size x trajopt_seeds x max_motion_s x spheres; check_planner.py prints speed and use.
-  batch_size: 16
+  # Problems solved together, each with its own collision world. About 1 GiB of GPU memory each;
+  # 16 was no faster than 8 on a V100 (check_planner.py prints both).
+  batch_size: 8
   ik_seeds: 32
   trajopt_seeds: 4
   position_tolerance_m: 0.002
@@ -32,6 +35,10 @@ planner:
 
   # Longest single motion (an approach, a lift or a transport); longer ones are refused.
   max_motion_s: 10.0
+
+  # Spheres of the arm links. rule: along MuJoCo's collision shapes (54). curobo: its own fit (43),
+  # which covers them better but sticks out up to 11 mm (scripts/fit_arm_spheres.py).
+  arm_spheres: rule
 
   # Spheres that stand for each finger. null: spaced by a fixed rule (40 on the WXAI).
   finger_spheres: null

@@ -210,7 +210,7 @@ class StartGenerator:
     per_attempt = goals.shape[2]
     moved = transport_held_object(
       sim, goals.flatten(1, 2), self.planner, self.executor, self.limits, active=held,
-      margin=self.cfg.planner.held_object_margin_m,
+      margin=self.cfg.planner.held_object_margin_m, finger_margin=self.cfg.planner.finger_margin_m,
     )
 
     # Every env is saved after its own number of settling steps.

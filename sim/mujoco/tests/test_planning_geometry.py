@@ -81,10 +81,10 @@ def _solver_radii(robot, tmp_path):
   return scene, own, kin["self_collision_ignore"]
 
 
-@pytest.mark.parametrize("name", ROBOTS)
-def test_the_solvers_padding_leaves_postures_free(name, tmp_path):
+@pytest.mark.parametrize(("name", "arm"), [*((n, "rule") for n in ROBOTS), (ROBOTS[0], "curobo")])
+def test_the_solvers_padding_leaves_postures_free(name, arm, tmp_path):
   """Links that are always closer than the padding once made cuRobo refuse every posture."""
-  robot = robot_model(get_embodiment(name))
+  robot = robot_model(get_embodiment(name), arm_spheres=arm)
   _, own, ignore = _solver_radii(robot, tmp_path)
   assert all(pad == pytest.approx(0.005) for pad in own.values())
   lo, hi = robot.soft_limits.T
@@ -110,6 +110,19 @@ def test_the_solver_does_not_see_the_base_in_its_table(path, tmp_path):
     local = quat_apply_inverse(pose[3:].expand(len(spheres), 4), centers - pose[:3])
     gap = object_geometry(obj).signed_distance(local[None])[0] - spheres[:, 3] - pad[BASE_LINK]
     assert (gap > 0.001).all(), obj.name
+
+
+def test_saved_arm_fit_covers_every_scenes_robot():
+  names = {load_scene_config(p).robot.embodiment for p in SCENES.glob("*/*.yaml")}
+  for name in names:
+    rule, fitted = (robot_model(get_embodiment(name), arm_spheres=a) for a in ("rule", "curobo"))
+    for link in rule.spheres:
+      same = np.array_equal(rule.spheres[link], fitted.spheres[link])
+      assert same == (link not in rule.fitted_links)
+    for link in fitted.fitted_links:
+      corners = np.concatenate([p.vertices for p in fitted.parts[link]])
+      s = fitted.spheres[link]
+      assert (np.linalg.norm(corners[:, None] - s[None, :, :3], axis=2) - s[:, 3]).min(1).max() < 0.009
 
 
 def test_finger_spheres_stay_inside_and_cover_the_finger():
