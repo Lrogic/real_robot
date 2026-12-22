@@ -275,6 +275,8 @@ def test_missing_block_is_disabled():
     ({"bonus": 1.0}, "unknown keys"),
     ({"fine_fraction": 1.5}, "in \\[0, 1\\]"),
     ({"coarse_rotation_scale": -1.0}, "nonnegative"),
+    ({"closed_gripper_factor": 1.5}, "in \\[0, 1\\]"),
+    ({"closed_gripper_factor": -0.1}, "nonnegative"),
   ],
 )
 def test_invalid_block_raises(edit, message):
@@ -342,10 +344,49 @@ def test_cup_tasks_differ_only_in_the_compatibility_block_and_reach():
     c = d.pop("grasp_compatibility")
     assert d.pop("w_reach") == 0.0, name  # the coarse terms replace reach
     assert d == base, name
-    assert c["enabled"] and c["symmetry"] == "spin_z" and c["weight"] == (0.5 if name == "right_rim" else 1.0)  # right rim: the round-3 weight test
+    assert c["enabled"] and c["symmetry"] == "spin_z" and c["weight"] == 1.0
+    assert c["closed_gripper_factor"] == 0.25
     assert (c["fine_position_scale"], c["fine_rotation_scale"]) == (30.0, 1.5)
     assert (c["fine_fraction"], c["coarse_position_scale"], c["coarse_rotation_scale"]) == (0.5, 5.0, 0.5)
     assert (c["position_weight"], c["rotation_weight"], c["joint_weight"]) == (0.25, 0.25, 0.5)
+
+
+# The gripper gate.
+
+
+def test_gripper_gate_values():
+  closure = torch.tensor([0.0, 1.0, 0.5, 1.0, 1.3])
+  grasped = torch.tensor([False, False, False, True, False])
+  torch.testing.assert_close(gc.gripper_gate(closure, grasped, 0.25), torch.tensor([1.0, 0.25, 0.625, 1.0, 0.25]))
+  torch.testing.assert_close(gc.gripper_gate(closure, grasped, 1.0), torch.ones(5))
+
+
+def test_gated_reward_is_the_reward_times_the_gate(monkeypatch):
+  r = torch.tensor([0.8, 0.8, 0.8])
+  closure = torch.tensor([1.0, 0.0, 1.0])
+  grasped = torch.tensor([False, False, True])
+  monkeypatch.setattr(gc, "env_terms", lambda *a, **k: SimpleNamespace(reward=r))
+  monkeypatch.setattr(gc.common_state, "gripper_closure", lambda *a, **k: closure)
+  monkeypatch.setattr(gc.common_state, "is_grasped", lambda *a, **k: grasped)
+  gripper = SimpleNamespace(name="robot", joint_ids=[0, 1])
+  env = SimpleNamespace(scene={"robot": SimpleNamespace(data=SimpleNamespace(joint_pos=torch.zeros(3, 2)))})
+  args = (env, None, None, "spin_z", (1, 0, 0, 0), (0, 0, 0), (1, 0, 0, 0), 30.0, 1.5, 0.25, 0.25, 0.5)
+  torch.testing.assert_close(gc.grasp_compatibility(*args), r)
+  gated = gc.grasp_compatibility(*args, closed_gripper_factor=0.25, gripper_cfg=gripper)
+  torch.testing.assert_close(gated, torch.tensor([0.2, 0.8, 0.8]))
+
+
+def test_gate_goes_only_to_the_reward_and_only_when_on():
+  """The reward gets the gate and is_grasped's parameters; the metrics stay the ungated pose
+  measure. With the factor at 1 the reward's parameters are the metric's."""
+  task = load_task_config(CUP_TASKS / "grasp_cup_10hz_right_rim.json")
+  rewards, metrics = _terms_of(task)
+  params = rewards["grasp_compatibility"].params
+  assert params["closed_gripper_factor"] == 0.25 and "gripper_cfg" in params and "sensor_names" in params
+  assert "closed_gripper_factor" not in metrics["grasp_compatibility"].params
+  ungated = replace(task, grasp_compatibility=replace(task.grasp_compatibility, closed_gripper_factor=1.0))
+  rewards, metrics = _terms_of(ungated)
+  assert rewards["grasp_compatibility"].params.keys() == metrics["grasp_compatibility"].params.keys()
 
 
 # The conditional error metric, on a stand-in env.

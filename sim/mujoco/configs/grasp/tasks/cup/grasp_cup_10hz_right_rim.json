@@ -86,7 +86,7 @@
   },
   "grasp_compatibility": {
     "enabled": true,
-    "weight": 0.5,
+    "weight": 1.0,
     "symmetry": "spin_z",
     "canonical_quat": [1.0, 0.0, 0.0, 0.0],
     "target_position": [0.0, -0.0315, 0.016],
@@ -98,6 +98,7 @@
     "coarse_rotation_scale": 0.5,
     "position_weight": 0.25,
     "rotation_weight": 0.25,
-    "joint_weight": 0.5
+    "joint_weight": 0.5,
+    "closed_gripper_factor": 0.25
   }
 }

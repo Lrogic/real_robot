@@ -98,6 +98,7 @@
     "coarse_rotation_scale": 0.5,
     "position_weight": 0.25,
     "rotation_weight": 0.25,
-    "joint_weight": 0.5
+    "joint_weight": 0.5,
+    "closed_gripper_factor": 0.25
   }
 }
