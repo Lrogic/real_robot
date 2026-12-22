@@ -40,8 +40,22 @@ def _terms(cfg: GraspCompatibilityConfig, tcp_pos, tcp_quat, obj_pos, obj_quat, 
     canonical_quat=torch.tensor(p["canonical_quat"]),
     target_position=torch.tensor(p["target_position"]),
     target_quaternion=torch.tensor(p["target_quaternion"]),
-    **{k: p[k] for k in ("symmetry", "position_scale", "rotation_scale", "position_weight", "rotation_weight", "joint_weight")},
+    **{k: v for k, v in p.items() if k not in ("canonical_quat", "target_position", "target_quaternion")},
   )
+
+
+def _factor(error, fine_scale, coarse_scale, fine_fraction):
+  """r_pos or r_rot by the documented formula, for a float or a tensor error."""
+  tanh = torch.tanh if isinstance(error, torch.Tensor) else math.tanh
+  return fine_fraction * (1 - tanh(fine_scale * error)) + (1 - fine_fraction) * (1 - tanh(coarse_scale * error))
+
+
+def _r_pos(cfg, e):
+  return _factor(e, cfg.fine_position_scale, cfg.coarse_position_scale, cfg.fine_fraction)
+
+
+def _r_rot(cfg, e):
+  return _factor(e, cfg.fine_rotation_scale, cfg.coarse_rotation_scale, cfg.fine_fraction)
 
 
 def _target_pose(cfg, obj_pos, obj_quat, scale=1.0):
@@ -70,7 +84,7 @@ def test_position_error_lowers_only_the_position_reward():
   tcp_p, tcp_q = _target_pose(cfg, OBJ_POS, IDENT)
   t = _terms(cfg, tcp_p + torch.tensor([[0.01, 0.0, 0.0]]), tcp_q, OBJ_POS, IDENT)
   assert float(t.position_error) == pytest.approx(0.01, abs=1e-6)
-  assert float(t.position_reward) == pytest.approx(1 - math.tanh(30.0 * 0.01), abs=1e-5)
+  assert float(t.position_reward) == pytest.approx(_r_pos(cfg, 0.01), abs=1e-5)
   assert float(t.rotation_reward) == pytest.approx(1.0, abs=1e-5)
 
 
@@ -80,7 +94,7 @@ def test_orientation_error_lowers_only_the_rotation_reward():
   turned = quat_mul(tcp_q, _axis_quat([1, 0, 0], 20.0))  # about the TCP's own approach axis
   t = _terms(cfg, tcp_p, turned, OBJ_POS, IDENT)
   assert float(t.rotation_error) == pytest.approx(math.radians(20.0), abs=1e-4)
-  assert float(t.rotation_reward) == pytest.approx(1 - math.tanh(1.5 * math.radians(20.0)), abs=1e-5)
+  assert float(t.rotation_reward) == pytest.approx(_r_rot(cfg, math.radians(20.0)), abs=1e-5)
   assert float(t.position_reward) == pytest.approx(1.0, abs=1e-6)
 
 
@@ -99,8 +113,8 @@ def test_reward_matches_the_equation():
   tcp_p = OBJ_POS + 0.05 * torch.randn(n, 3, generator=gen)
   tcp_q = torch.nn.functional.normalize(torch.randn(n, 4, generator=gen), dim=-1)
   t = _terms(cfg, tcp_p, tcp_q, OBJ_POS.expand(n, 3), IDENT.expand(n, 4))
-  r_pos = 1 - torch.tanh(30.0 * t.position_error)
-  r_rot = 1 - torch.tanh(1.5 * t.rotation_error)
+  r_pos = _r_pos(cfg, t.position_error)
+  r_rot = _r_rot(cfg, t.rotation_error)
   torch.testing.assert_close(t.reward, 0.25 * r_pos + 0.25 * r_rot + 0.5 * r_pos * r_rot)
   assert bool(((t.reward >= 0) & (t.reward <= 1)).all())
 
@@ -186,9 +200,10 @@ def test_batched_matches_per_row():
 
 
 def test_rim_targets_have_distinct_maxima():
-  """Each rim target scores 1 at its own pose. At another rim's pose the position term is
-  near 0; left and right share an orientation, so the independent rotation term still gives
-  about w_R = 0.25 there, while near (closing along x) differs from them by a 90-degree roll."""
+  """Each rim target scores 1 at its own pose, and clearly less at another rim's. Left and
+  right share an orientation, so there the rotation term stays 1 and the coarse position
+  term (broad by design) keeps the score near 0.5; near (closing along x) differs from them
+  by a 90-degree roll, so its cross scores are lower."""
   names = ("near_rim", "left_rim", "right_rim")
   cfgs = {n: _cfg(n) for n in names}
   for spin in (0.0, 73.0):  # any spin of the cup: the targets stay put relative to the base
@@ -204,10 +219,37 @@ def test_rim_targets_have_distinct_maxima():
         e_p = math.dist(cfgs[own].target_position, cfgs[other].target_position)
         same_q = cfgs[own].target_quaternion == cfgs[other].target_quaternion
         e_r = 0.0 if same_q else math.pi / 2
-        r_pos, r_rot = 1 - math.tanh(30 * e_p), 1 - math.tanh(1.5 * e_r)
+        r_pos, r_rot = _r_pos(cfgs[other], e_p), _r_rot(cfgs[other], e_r)
         assert float(t.reward) == pytest.approx(0.25 * r_pos + 0.25 * r_rot + 0.5 * r_pos * r_rot, abs=1e-4)
-        assert float(t.position_reward) < 0.15  # rim targets are 44.5-63 mm apart
-        assert float(t.reward) < (0.3 if same_q else 0.05)
+        assert float(t.position_reward) < 0.5  # rim targets are 44.5-63 mm apart
+        assert float(t.reward) < (0.6 if same_q else 0.3)
+
+
+def test_fine_fraction_one_is_the_fine_reward_alone():
+  cfg = replace(_cfg("left_rim"), fine_fraction=1.0)
+  gen = torch.Generator().manual_seed(1)
+  n = 32
+  tcp_p = OBJ_POS + 0.1 * torch.randn(n, 3, generator=gen)
+  tcp_q = torch.nn.functional.normalize(torch.randn(n, 4, generator=gen), dim=-1)
+  t = _terms(cfg, tcp_p, tcp_q, OBJ_POS.expand(n, 3), IDENT.expand(n, 4))
+  torch.testing.assert_close(t.position_reward, 1 - torch.tanh(30.0 * t.position_error))
+  torch.testing.assert_close(t.rotation_reward, 1 - torch.tanh(1.5 * t.rotation_error))
+
+
+def test_coarse_terms_keep_a_signal_far_from_the_target():
+  """The fine terms are flat beyond about 10 cm and 60 deg; the blend still rises toward the
+  target, so it can replace ``reach`` during the approach."""
+  cfg = _cfg("left_rim")
+  assert cfg.fine_fraction == 0.5
+  tcp_p, tcp_q = _target_pose(cfg, OBJ_POS, IDENT)
+  pos = [float(_terms(cfg, tcp_p + torch.tensor([[d, 0.0, 0.0]]), tcp_q, OBJ_POS, IDENT).position_reward) for d in (0.3, 0.2, 0.1, 0.05, 0.0)]
+  assert all(a < b for a, b in zip(pos, pos[1:])) and pos[0] > 0.04 and pos[-1] == pytest.approx(1.0, abs=1e-5)
+  assert pos[1] - pos[0] > 0.05  # 30 -> 20 cm: about 0.07 (fine only: 0)
+  rot = []
+  for deg in (180.0, 120.0, 90.0, 60.0, 0.0):
+    rot.append(float(_terms(cfg, tcp_p, quat_mul(tcp_q, _axis_quat([1, 0, 0], deg)), OBJ_POS, IDENT).rotation_reward))
+  assert all(a < b for a, b in zip(rot, rot[1:])) and rot[0] > 0.03 and rot[-1] == pytest.approx(1.0, abs=1e-5)
+  assert rot[2] - rot[1] > 0.04  # 120 -> 90 deg (fine only: about 0.02)
 
 
 # Config and registration.
@@ -228,9 +270,11 @@ def test_missing_block_is_disabled():
     ({"target_quaternion": [1.0, 1.0, 0.0, 0.0]}, "unit length"),
     ({"target_position": [0.0, 0.0]}, "list of 3"),
     ({"weight": -0.5}, "nonnegative"),
-    ({"position_scale": "30"}, "must be a number"),
+    ({"fine_position_scale": "30"}, "must be a number"),
     ({"enabled": "yes"}, "must be a bool"),
     ({"bonus": 1.0}, "unknown keys"),
+    ({"fine_fraction": 1.5}, "in \\[0, 1\\]"),
+    ({"coarse_rotation_scale": -1.0}, "nonnegative"),
   ],
 )
 def test_invalid_block_raises(edit, message):
@@ -239,6 +283,15 @@ def test_invalid_block_raises(edit, message):
 
   with pytest.raises(ConfigError, match=message):
     TaskConfig.from_dict({"grasp_compatibility": edit})
+
+
+def test_old_scale_names_still_load():
+  """Round-1 runs saved position_scale/rotation_scale in params/task.json."""
+  old = GraspCompatibilityConfig.from_dict({"enabled": True, "position_scale": 20.0, "rotation_scale": 2.0})
+  assert (old.fine_position_scale, old.fine_rotation_scale, old.fine_fraction) == (20.0, 2.0, 1.0)
+  from tabletop_sim.scene import ConfigError
+  with pytest.raises(ConfigError, match="both"):
+    GraspCompatibilityConfig.from_dict({"position_scale": 20.0, "fine_position_scale": 30.0})
 
 
 def test_quaternions_are_normalized_with_w_nonnegative():
@@ -269,24 +322,29 @@ def test_disabled_reward_leaves_rewards_and_metrics_unchanged():
   assert "grasp_compatibility" not in r_base and not {"grasp_compatibility", "grasp_position_error", "grasp_orientation_error"} & set(m_base)
   assert set(r_en) - set(r_base) == {"grasp_compatibility"}
   assert set(m_en) - set(m_base) == {"grasp_compatibility", "grasp_position_error", "grasp_orientation_error"}
-  extra = {k: v for k, v in _summary(r_en).items() if k != "grasp_compatibility"}
-  assert extra == _summary(r_base)
+  # The compatibility variants turn reach off; everything else is the baseline's.
+  extra = {k: v for k, v in _summary(r_en).items() if k not in ("grasp_compatibility", "reach")}
+  assert extra == {k: v for k, v in _summary(r_base).items() if k != "reach"}
+  assert r_en["reach"].weight == 0.0 and r_base["reach"].weight > 0.0
   assert r_en["grasp_compatibility"].weight == pytest.approx(enabled.grasp_compatibility.weight / enabled.reward_normalization)
   assert m_en["grasp_position_error"].reduce == "last" and m_en["grasp_compatibility"].reduce == "mean"
 
 
-def test_cup_tasks_differ_only_in_the_compatibility_block():
+def test_cup_tasks_differ_only_in_the_compatibility_block_and_reach():
   from dataclasses import asdict
 
   base = asdict(load_task_config(CUP_TASKS / "grasp_cup_10hz.json"))
   base.pop("grasp_compatibility")
+  assert base.pop("w_reach") == 0.5
   for name in VARIANTS:
     task = load_task_config(CUP_TASKS / f"grasp_cup_10hz_{name}.json")
     d = asdict(task)
     c = d.pop("grasp_compatibility")
+    assert d.pop("w_reach") == 0.0, name  # the coarse terms replace reach
     assert d == base, name
     assert c["enabled"] and c["symmetry"] == "spin_z" and c["weight"] == 1.0
-    assert (c["position_scale"], c["rotation_scale"]) == (30.0, 1.5)
+    assert (c["fine_position_scale"], c["fine_rotation_scale"]) == (30.0, 1.5)
+    assert (c["fine_fraction"], c["coarse_position_scale"], c["coarse_rotation_scale"]) == (0.5, 5.0, 0.5)
     assert (c["position_weight"], c["rotation_weight"], c["joint_weight"]) == (0.25, 0.25, 0.5)
 
 
@@ -310,7 +368,7 @@ def _metric(monkeypatch, env, errors, ok):
   monkeypatch.setattr(grasp_metrics.task_state, "is_lifted", lambda *a, **k: torch.ones_like(state["ok"]))
   cfg = SimpleNamespace(params={"quantity": "position_cm"})
   term = grasp_metrics.GraspedLiftedPoseError(cfg, env)
-  call = lambda: term(env, "position_cm", *([None] * 22))  # noqa: E731
+  call = lambda: term(env, "position_cm", *([None] * 25))  # noqa: E731
   return term, state, call
 
 

@@ -3,7 +3,7 @@
 The question: can a dense reward on the object-relative TCP pose make the existing PPO grasp
 policy learn distinct, physically successful grasps of the same object without prescribing
 the approach? Five cup grasp policies are trained, identical except for this reward and its
-target. The baseline is trained without it, and four are trained with it: front, near rim,
+target (and, in the four with it, `reach` turned off). The baseline is trained without it, and four are trained with it: front, near rim,
 left rim and right rim. Later work is meant to find compatible grasps automatically; here the
 targets are specified by hand.
 
@@ -19,16 +19,40 @@ R_c   = closest_symmetric_quat(q_obj, canonical_quat, symmetry)   # tasks/common
 p_rel = R_c^T (p_tcp - p_obj),   q_rel = R_c^-1 q_tcp
 e_p   = |p_rel - s p*|                     s: the env's size-variant scale
 e_R   = 2 acos(clamp(|<q_rel, q*>|, 0, 1)) computed as 2 atan2(|v|, |w|) of q*^-1 q_rel
-r     = 0.25 (1 - tanh(30 e_p)) + 0.25 (1 - tanh(1.5 e_R)) + 0.5 r_pos r_rot
+r_pos = f (1 - tanh(30 e_p))  + (1 - f) (1 - tanh(5 e_p))      fine + coarse
+r_rot = f (1 - tanh(1.5 e_R)) + (1 - f) (1 - tanh(0.5 e_R))
+r     = 0.25 r_pos + 0.25 r_rot + 0.5 r_pos r_rot
 ```
+
+f is `fine_fraction` (0.5 in the cup tasks; the default 1 is the fine terms alone), and the
+scales are `fine_position_scale`, `fine_rotation_scale`, `coarse_position_scale` and
+`coarse_rotation_scale`. The fine terms give the sharp peak at the target but are flat beyond
+about 10 cm and 60°. The coarse terms keep a slope out to about 30 cm and 180°, so the reward
+also guides the approach. In the cup's grasp variants they replace `reach` (`w_reach` 0).
+`reach` pulls the TCP toward the cup's centre, the likely reason the first round's right-rim
+policy settled on a grasp about 4 cm from its target (see "Round 1" below).
+
+| Error | r_pos fine only | r_pos blend | | Error | r_rot fine only | r_rot blend |
+|---|---|---|---|---|---|---|
+| 1 cm | 0.71 | 0.83 | | 15° | 0.63 | 0.75 |
+| 5 cm | 0.10 | 0.43 | | 30° | 0.34 | 0.54 |
+| 10 cm | 0.005 | 0.27 | | 60° | 0.08 | 0.30 |
+| 20 cm | 0.000 | 0.12 | | 90° | 0.02 | 0.18 |
+| 30 cm | 0.000 | 0.05 | | 180° | 0.000 | 0.04 |
+
+The coarse position scale is `reach_scale`'s 5. The coarse rotation scale keeps 0.5 × π ≈ 1.6
+inside tanh's sloped range. f = 0.5 is an even split, not tuned. From the ready pose the TCP
+starts 8–22 cm and 2–90° from the targets: 62° for front, 90° for near rim and 2° for left and
+right, since the ready pose already points the tool down. Fine only, the reward there is
+0.004–0.02 (0.24 for left and right, all from the rotation term); blended it is 0.10–0.43.
 
 The atan2 form is used because the float32 `acos` is off by about 1e-3 rad near zero error,
 which is exactly where the reward peaks.
 
 - The reward is added every step with weight `weight / reward_normalization` (1.0 / 10 in the cup tasks; the config default is 0.5). It is
   not gated on contact, grasp or lift.
-- Every existing reward term is unchanged, including `reach`, which still pulls the TCP toward
-  the object centre.
+- Every other reward term is unchanged. `reach` is off (`w_reach` 0) in the four grasp
+  variants, whose coarse terms replace it, and kept (0.5) in the baseline.
 - With the block absent or `enabled: false`, the reward and metric terms are exactly the
   existing ones (`test_grasp_compatibility.py`). Every grasp task file now writes the block out,
   disabled, as `test_checked_in_tasks_list_every_option` requires.
@@ -81,8 +105,8 @@ All five cup tasks start from `grasp_jenga_10hz.json` with these changes:
   every target passes both: rim pinches push each finger with 6–10 N, and front grasps with
   42 N.
 
-Each of the four compatibility tasks differs from the baseline only in its enabled block
-(`test_cup_tasks_differ_only_in_the_compatibility_block`).
+Each of the four compatibility tasks differs from the baseline only in its enabled block and
+`w_reach` 0 (`test_cup_tasks_differ_only_in_the_compatibility_block_and_reach`).
 
 ## Targets
 
@@ -149,6 +173,27 @@ Physics results on 2026-12-21: training's `is_grasped` held before and after the
 
 The thin-wall pinches let the 25 g cup pivot a little in the grip. This is only a sanity check
 that the targets and thresholds are achievable, not an evaluation.
+
+## Round 1 (fine terms only, `reach` on)
+
+Trained on 2026-12-21 at 4096 envs × 16 steps, gamma 0.98, seed 42, with `fine_fraction` 1
+and `w_reach` 0.5 (commit f95dfa3). Front, near rim and left rim converged to their targets.
+The right rim grasped and lifted as often, but somewhere else:
+
+| | Left rim | Right rim |
+|---|---|---|
+| `grasped_lifted_frac` | 0.91 | 0.91 |
+| `grasp_position_error` | 0.9 cm | 4.1 cm |
+| `grasp_orientation_error` | 7° | 18° |
+| `grasp_compatibility` | 0.66 | 0.23 |
+| `Episode_Reward/reach` | 0.41 | 0.46 |
+| `Train/mean_reward` | 49.4 | 44.0 |
+
+Its higher `reach` puts the TCP nearer the cup's centre than the rim target. The target grasp
+is worth more (left rim 49.4 against 44.0), but reaching it means letting go of a grasp that
+already pays the grasp, lift and hold rewards, so PPO stayed: a local optimum. The fine terms
+gave no signal beyond about 10 cm, so `reach`, centred on the cup, steered the approach. The
+coarse terms and `w_reach` 0 are the change for round 2.
 
 ## Training and playback
 

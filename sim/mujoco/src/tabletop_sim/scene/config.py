@@ -914,6 +914,10 @@ def _unit_quat(where: str, value: Any) -> tuple[float, float, float, float]:
   return tuple(sign * v / norm for v in q)  # type: ignore[return-value]
 
 
+_COMPAT_RENAMED = {"position_scale": "fine_position_scale", "rotation_scale": "fine_rotation_scale"}
+"""Old grasp_compatibility keys still accepted, so the first round's params/task.json load."""
+
+
 @dataclass(frozen=True)
 class GraspCompatibilityConfig:
   """Optional dense reward for a desired TCP pose relative to the manipulated object.
@@ -925,10 +929,11 @@ class GraspCompatibilityConfig:
 
     e_p = |p_rel - s * target_position|   (s: the env's object size variant scale)
     e_R = 2 acos(|<q_rel, target_quaternion>|)
-    r_pos = 1 - tanh(position_scale * e_p), r_rot = 1 - tanh(rotation_scale * e_R)
+    r_pos = f (1 - tanh(fine_position_scale * e_p)) + (1 - f) (1 - tanh(coarse_position_scale * e_p))
+    r_rot = f (1 - tanh(fine_rotation_scale * e_R)) + (1 - f) (1 - tanh(coarse_rotation_scale * e_R))
     r = position_weight * r_pos + rotation_weight * r_rot + joint_weight * r_pos * r_rot
 
-  added every step, ungated, with weight ``weight / reward_normalization``. Disabled (the
+  with f = ``fine_fraction`` (1: the fine scales only), added every step, ungated, with weight ``weight / reward_normalization``. Disabled (the
   default) leaves the rewards and metrics exactly as without it."""
 
   enabled: bool = False
@@ -941,10 +946,16 @@ class GraspCompatibilityConfig:
   """Desired TCP position (m) in the symmetry-corrected object frame, at size scale 1."""
   target_quaternion: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
   """Desired TCP orientation (w, x, y, z) in the symmetry-corrected object frame."""
-  position_scale: float = 30.0
+  fine_position_scale: float = 30.0
   """k_p, per metre."""
-  rotation_scale: float = 1.5
+  fine_rotation_scale: float = 1.5
   """k_R, per radian."""
+  fine_fraction: float = 1.0
+  """Share of the fine scales in r_pos and r_rot, in [0, 1]; the rest uses the coarse ones."""
+  coarse_position_scale: float = 5.0
+  """Per metre: broad, so the reward pulls from far away (5 is ``reach_scale``'s value)."""
+  coarse_rotation_scale: float = 0.5
+  """Per radian: keeps a gradient up to 180 deg."""
   position_weight: float = 0.25
   rotation_weight: float = 0.25
   joint_weight: float = 0.5
@@ -956,17 +967,26 @@ class GraspCompatibilityConfig:
     if self.symmetry not in GRASP_SYMMETRIES:
       raise ConfigError(f"{where}.symmetry must be one of {GRASP_SYMMETRIES}, got {self.symmetry!r}")
     for name in (
-      "weight", "position_scale", "rotation_scale", "position_weight", "rotation_weight", "joint_weight",
+      "weight", "fine_position_scale", "fine_rotation_scale", "position_weight", "rotation_weight", "joint_weight",
+      "fine_fraction", "coarse_position_scale", "coarse_rotation_scale",
     ):
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
+    if self.fine_fraction > 1:
+      raise ConfigError(f"{where}.fine_fraction must be in [0, 1], got {self.fine_fraction}")
 
   @classmethod
   def from_dict(cls, data: Any) -> GraspCompatibilityConfig:
     where = "task.grasp_compatibility"
     if not isinstance(data, dict):
       raise ConfigError(f"{where} must be an object")
+    data = dict(data)
+    for old, new in _COMPAT_RENAMED.items():  # runs trained before the coarse terms
+      if old in data:
+        if new in data:
+          raise ConfigError(f"{where} has both {old} and {new}")
+        data[new] = data.pop(old)
     _check_keys(where, data, cls)
     kwargs: dict[str, Any] = {}
     for name, value in data.items():

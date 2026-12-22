@@ -91,8 +91,11 @@
     "canonical_quat": [1.0, 0.0, 0.0, 0.0],
     "target_position": [0.0, 0.0, 0.0],
     "target_quaternion": [1.0, 0.0, 0.0, 0.0],
-    "position_scale": 30.0,
-    "rotation_scale": 1.5,
+    "fine_position_scale": 30.0,
+    "fine_rotation_scale": 1.5,
+    "fine_fraction": 1.0,
+    "coarse_position_scale": 5.0,
+    "coarse_rotation_scale": 0.5,
     "position_weight": 0.25,
     "rotation_weight": 0.25,
     "joint_weight": 0.5

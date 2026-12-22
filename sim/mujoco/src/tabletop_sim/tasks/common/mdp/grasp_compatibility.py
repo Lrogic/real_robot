@@ -8,7 +8,12 @@ from the task config. Ground-truth sim poses, in the robot base frame:
   p_rel = R_c^T (p_tcp - p_obj),  q_rel = R_c^-1 q_tcp
   e_p   = |p_rel - s p*|          (s: the env's size variant scale)
   e_R   = 2 acos(clamp(|<q_rel, q*>|, 0, 1))   (computed as 2 atan2(|v|, |w|), see quat_angle)
-  r     = w_p (1 - tanh(k_p e_p)) + w_R (1 - tanh(k_R e_R)) + w_j r_pos r_rot
+  r_pos = f (1 - tanh(k_p e_p)) + (1 - f) (1 - tanh(c_p e_p))
+  r_rot = f (1 - tanh(k_R e_R)) + (1 - f) (1 - tanh(c_R e_R))
+  r     = w_p r_pos + w_R r_rot + w_j r_pos r_rot
+
+f (``fine_fraction``) blends the sharp fine scales k with the broad coarse scales c, which
+give a signal from far away (f = 1: fine only).
 
 :func:`compatibility_terms` is the pure batched math (tested on CPU); :func:`grasp_compatibility`
 is the reward term; ``tasks/grasp/mdp/metrics.py::GraspedLiftedPoseError`` the conditional
@@ -57,6 +62,11 @@ def combine(r_pos, r_rot, position_weight=0.25, rotation_weight=0.25, joint_weig
   return position_weight * r_pos + rotation_weight * r_rot + joint_weight * r_pos * r_rot
 
 
+def blend(error, fine_scale, coarse_scale, fine_fraction):
+  """f (1 - tanh(k e)) + (1 - f) (1 - tanh(c e)): 1 at e = 0, falling to 0."""
+  return 1.0 - fine_fraction * torch.tanh(fine_scale * error) - (1.0 - fine_fraction) * torch.tanh(coarse_scale * error)
+
+
 def compatibility_terms(
   tcp_pos: torch.Tensor,
   tcp_quat: torch.Tensor,
@@ -68,11 +78,14 @@ def compatibility_terms(
   target_position: torch.Tensor,
   target_quaternion: torch.Tensor,
   symmetry: str,
-  position_scale: float,
-  rotation_scale: float,
+  fine_position_scale: float,
+  fine_rotation_scale: float,
   position_weight: float,
   rotation_weight: float,
   joint_weight: float,
+  fine_fraction: float = 1.0,
+  coarse_position_scale: float = 5.0,
+  coarse_rotation_scale: float = 0.5,
 ) -> CompatibilityTerms:
   """Batched: poses ``(N, 3)``/``(N, 4)`` in one common frame (the frame ``canonical_quat`` is
   given in), ``scale`` ``(N,)``; ``canonical_quat``, ``target_position`` and
@@ -90,8 +103,8 @@ def compatibility_terms(
 
   e_p = torch.linalg.norm(p_rel - scale[:, None] * target_position.expand(n, 3), dim=-1)
   e_r = quat_angle(q_rel, target_q)
-  r_pos = 1.0 - torch.tanh(position_scale * e_p)
-  r_rot = 1.0 - torch.tanh(rotation_scale * e_r)
+  r_pos = blend(e_p, fine_position_scale, coarse_position_scale, fine_fraction)
+  r_rot = blend(e_r, fine_rotation_scale, coarse_rotation_scale, fine_fraction)
   reward = combine(r_pos, r_rot, position_weight, rotation_weight, joint_weight)
   return CompatibilityTerms(reward, r_pos, r_rot, e_p, e_r)
 
@@ -103,11 +116,14 @@ def config_params(cfg: GraspCompatibilityConfig) -> dict:
     "canonical_quat": tuple(cfg.canonical_quat),
     "target_position": tuple(cfg.target_position),
     "target_quaternion": tuple(cfg.target_quaternion),
-    "position_scale": cfg.position_scale,
-    "rotation_scale": cfg.rotation_scale,
+    "fine_position_scale": cfg.fine_position_scale,
+    "fine_rotation_scale": cfg.fine_rotation_scale,
     "position_weight": cfg.position_weight,
     "rotation_weight": cfg.rotation_weight,
     "joint_weight": cfg.joint_weight,
+    "fine_fraction": cfg.fine_fraction,
+    "coarse_position_scale": cfg.coarse_position_scale,
+    "coarse_rotation_scale": cfg.coarse_rotation_scale,
   }
 
 
@@ -119,11 +135,14 @@ def env_terms(
   canonical_quat: tuple[float, ...],
   target_position: tuple[float, ...],
   target_quaternion: tuple[float, ...],
-  position_scale: float,
-  rotation_scale: float,
+  fine_position_scale: float,
+  fine_rotation_scale: float,
   position_weight: float,
   rotation_weight: float,
   joint_weight: float,
+  fine_fraction: float = 1.0,
+  coarse_position_scale: float = 5.0,
+  coarse_rotation_scale: float = 0.5,
 ) -> CompatibilityTerms:
   """:func:`compatibility_terms` on the sim's TCP and object poses in the robot root frame."""
   root = env.scene[tcp_cfg.name].data.root_link_pose_w
@@ -139,11 +158,14 @@ def env_terms(
     target_position=const(tuple(target_position), env.device),
     target_quaternion=const(tuple(target_quaternion), env.device),
     symmetry=symmetry,
-    position_scale=position_scale,
-    rotation_scale=rotation_scale,
+    fine_position_scale=fine_position_scale,
+    fine_rotation_scale=fine_rotation_scale,
     position_weight=position_weight,
     rotation_weight=rotation_weight,
     joint_weight=joint_weight,
+    fine_fraction=fine_fraction,
+    coarse_position_scale=coarse_position_scale,
+    coarse_rotation_scale=coarse_rotation_scale,
   )
 
 
@@ -155,15 +177,19 @@ def grasp_compatibility(
   canonical_quat: tuple[float, ...],
   target_position: tuple[float, ...],
   target_quaternion: tuple[float, ...],
-  position_scale: float,
-  rotation_scale: float,
+  fine_position_scale: float,
+  fine_rotation_scale: float,
   position_weight: float,
   rotation_weight: float,
   joint_weight: float,
+  fine_fraction: float = 1.0,
+  coarse_position_scale: float = 5.0,
+  coarse_rotation_scale: float = 0.5,
 ) -> torch.Tensor:
   """Reward term (and, with ``reduce="mean"``, the ``grasp_compatibility`` metric): the
   unweighted compatibility reward, every step, not gated on the grasp."""
   return env_terms(
     env, tcp_cfg, object_cfg, symmetry, canonical_quat, target_position, target_quaternion,
-    position_scale, rotation_scale, position_weight, rotation_weight, joint_weight,
+    fine_position_scale, fine_rotation_scale, position_weight, rotation_weight, joint_weight,
+    fine_fraction, coarse_position_scale, coarse_rotation_scale,
   ).reward

@@ -16,7 +16,7 @@
 #   tail -f /scratch/st-sdutta10-1/$USER/real_robot/sbatch/grasp_cup_compat-<jobid>_<index>.out
 #
 # Every run uses the same seed and hyperparameters (overridable for all of them at once, as in
-# train_grasp_tape.sh: NUM_ENVS=8192 STEPS=16 sbatch ...). Each variant has its own experiment
+# train_grasp_tape.sh: NUM_ENVS=8192 STEPS=16 sbatch ...; TAG=round2 suffixes the run names). Each variant has its own experiment
 # folder, sim/mujoco/logs/rsl_rl/grasp_cup_10hz_compat_<variant>/<run>/, so no two runs share a
 # checkpoint or log directory; the offline W&B runs go to sim/mujoco/wandb/ (upload them with
 # `wandb sync` from a login node).
@@ -61,6 +61,8 @@ ITERATIONS=${ITERATIONS:-1000}
 SEED=${SEED:-42}               # mjlab's default; the same for every variant
 GAMMA=${GAMMA:-0.99}           # reward discount per policy step
 EXPERIMENT=grasp_cup_10hz_compat_${VARIANT}  # folder under logs/rsl_rl
+TAG=${TAG:-}                   # optional run-name suffix, e.g. TAG=round2: <date>_<variant>_round2
+RUN_NAME=${VARIANT}${TAG:+_$TAG}
 SAVE_EVERY=100                 # iterations between checkpoints, and between videos
 
 ALLOC=st-sdutta10-1
@@ -83,7 +85,7 @@ mkdir -p "$WARP_CACHE_PATH" "$XDG_CACHE_HOME" "$MPLCONFIGDIR" "$WANDB_CONFIG_DIR
 cd "$REPO/sim/mujoco"
 echo "job $SLURM_ARRAY_JOB_ID index $INDEX ($VARIANT) on $(hostname), started $(date)"
 echo "branch $(git branch --show-current), commit $(git rev-parse --short HEAD)"
-echo "experiment $EXPERIMENT, task $TASK"
+echo "experiment $EXPERIMENT, run $RUN_NAME, task $TASK"
 echo "$NUM_ENVS envs x $STEPS steps, $ITERATIONS iterations, seed $SEED, gamma $GAMMA"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
@@ -93,7 +95,7 @@ python -u scripts/train.py \
     --task "$TASK" \
     --num-envs "$NUM_ENVS" \
     --agent.experiment-name "$EXPERIMENT" \
-    --agent.run-name "$VARIANT" \
+    --agent.run-name "$RUN_NAME" \
     --agent.num-steps-per-env "$STEPS" \
     --agent.max-iterations "$ITERATIONS" \
     --agent.seed "$SEED" \

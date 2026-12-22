@@ -1,7 +1,7 @@
 {
   "lift_threshold": 0.02,
   "reach_scale": 5.0,
-  "w_reach": 0.5,
+  "w_reach": 0.0,
   "w_grasp": 1.0,
   "target_lift_height": 0.03,
   "lift_target_scale": 30.0,
@@ -91,8 +91,11 @@
     "canonical_quat": [1.0, 0.0, 0.0, 0.0],
     "target_position": [-0.0315, 0.0, 0.016],
     "target_quaternion": [0.5, 0.5, 0.5, -0.5],
-    "position_scale": 30.0,
-    "rotation_scale": 1.5,
+    "fine_position_scale": 30.0,
+    "fine_rotation_scale": 1.5,
+    "fine_fraction": 0.5,
+    "coarse_position_scale": 5.0,
+    "coarse_rotation_scale": 0.5,
     "position_weight": 0.25,
     "rotation_weight": 0.25,
     "joint_weight": 0.5

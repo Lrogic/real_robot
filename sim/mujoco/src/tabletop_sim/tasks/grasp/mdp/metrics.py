@@ -100,11 +100,14 @@ class GraspedLiftedPoseError(ManagerTermBase):
     canonical_quat: tuple[float, ...],
     target_position: tuple[float, ...],
     target_quaternion: tuple[float, ...],
-    position_scale: float,
-    rotation_scale: float,
+    fine_position_scale: float,
+    fine_rotation_scale: float,
     position_weight: float,
     rotation_weight: float,
     joint_weight: float,
+    fine_fraction: float,
+    coarse_position_scale: float,
+    coarse_rotation_scale: float,
     sensor_names: tuple[str, str],
     finger_cfg: SceneEntityCfg,
     finger_outward_axes: tuple[tuple[float, float, float], tuple[float, float, float]],
@@ -119,7 +122,8 @@ class GraspedLiftedPoseError(ManagerTermBase):
   ) -> torch.Tensor:
     terms = grasp_compatibility.env_terms(
       env, tcp_cfg, object_cfg, symmetry, canonical_quat, target_position, target_quaternion,
-      position_scale, rotation_scale, position_weight, rotation_weight, joint_weight,
+      fine_position_scale, fine_rotation_scale, position_weight, rotation_weight, joint_weight,
+      fine_fraction, coarse_position_scale, coarse_rotation_scale,
     )
     if quantity == "position_cm":
       err = terms.position_error * 100.0

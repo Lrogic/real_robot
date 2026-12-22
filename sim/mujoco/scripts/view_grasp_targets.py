@@ -140,7 +140,9 @@ def compat_reward(c, tcp_pos_b, tcp_quat_b, obj_pos_b, obj_quat_b, scale):
   q_rel = qmul(qinv(rc), tcp_quat_b)
   e_p = float(np.linalg.norm(p_rel - scale * np.array(c.target_position)))
   e_r = qangle(q_rel, np.array(c.target_quaternion))
-  rp, rr = 1 - math.tanh(c.position_scale * e_p), 1 - math.tanh(c.rotation_scale * e_r)
+  f = c.fine_fraction
+  rp = 1 - f * math.tanh(c.fine_position_scale * e_p) - (1 - f) * math.tanh(c.coarse_position_scale * e_p)
+  rr = 1 - f * math.tanh(c.fine_rotation_scale * e_r) - (1 - f) * math.tanh(c.coarse_rotation_scale * e_r)
   return c.position_weight * rp + c.rotation_weight * rr + c.joint_weight * rp * rr, e_p, e_r
 
 
