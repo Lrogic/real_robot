@@ -9,8 +9,8 @@
         manipulation/             with --manipulation: its config.yaml; for grasp / sequence also
                                   policy.json (the resolved arm config, --policy-control applied, and
                                   each option's), and per option <name>/config.yaml, plus for the
-                                  trained ones scene.json, task.json and checkpoint/ (the .pt and its
-                                  run's params/)
+                                  trained ones the scene and task files (.json from a run's params/,
+                                  else .yaml) and checkpoint/ (the .pt and its run's params/)
 
 Every invocation gets its own folder, so a run folder tracked several times keeps one per track.
 The folder's timestamp matches the policy_log.jsonl start event of that invocation.
@@ -95,8 +95,8 @@ def _snapshot_camera_arm(args, out: Path, sources: dict) -> None:
 
 def _snapshot_skill(cfg, out: Path, sources: dict, name: str) -> None:
     sources[f"{name}_config"] = _copy(cfg.path, out / "config.yaml")
-    sources[f"{name}_scene"] = _copy(cfg.scene_path, out / "scene.json")
-    sources[f"{name}_task"] = _copy(cfg.task_path, out / "task.json")
+    sources[f"{name}_scene"] = _copy(cfg.scene_path, out / f"scene{cfg.scene_path.suffix}")
+    sources[f"{name}_task"] = _copy(cfg.task_path, out / f"task{cfg.task_path.suffix}")
     if cfg.checkpoint is not None:
         sources[f"{name}_checkpoint"] = _copy(cfg.checkpoint, out / "checkpoint" / cfg.checkpoint.name)
         params = cfg.checkpoint.parent / "params"

@@ -1,7 +1,6 @@
 from tabletop_sim.tasks.release.mdp import (
   metrics,
   observations,
-  placement,
   rewards,
   task_state,
   terminations,
@@ -17,6 +16,7 @@ from tabletop_sim.tasks.release.mdp.events import (
   RandomizeSupportPairFriction,
   RestoreReleaseStart,
   current_rows,
+  recorded_physics,
 )
 
 __all__ = [
@@ -31,7 +31,7 @@ __all__ = [
   "current_rows",
   "metrics",
   "observations",
-  "placement",
+  "recorded_physics",
   "rewards",
   "task_state",
   "terminations",

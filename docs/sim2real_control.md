@@ -12,7 +12,7 @@ depth camera's part and the arm's part.
 
 - **The original policy is still the best one.** It is the run
   `grasp_jenga_DR_adjusted_gripper_width_with_grav_comp_real_robot_parameters_higher_gain_adjusted_quat/2026-10-28_14-55-03`,
-  trained on `sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` as it is on branch
+  trained on `sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.yaml` as it is on branch
   `pre-grasp-release-unification` (see [The task file](#the-task-file)).
 - **Its smoothest real setting needs no retraining:** `control.ik_solver: sim`,
   `sim_ik.goal_time_s: 0.05` (a joint goal time), `sim_ik.interpolate_goal: false`. It lifted
@@ -67,7 +67,7 @@ tick by `slow_time_dilation` (4). `shadow` computes everything and never command
 
 ## Policies trained
 
-All on the jenga scene. "Edits" are relative to `configs/grasp/tasks/jenga/grasp_wxai.json`; see
+All on the jenga scene. "Edits" are relative to `configs/grasp/tasks/jenga/grasp_wxai.yaml`; see
 [The task file](#the-task-file) for the exact keys.
 
 | Name here | Run folder under `sim/mujoco/logs/rsl_rl/` | Edits to the task | Outcome |
@@ -375,7 +375,7 @@ reaches its clamp, and the soft carriage mimic lets the fingers drift 3.6 mm apa
 pyramidal cone the block was dropped. So the finger contacts and the mimic are stiffened too.
 
 **The grip model** (`wxai_base_real_robot_friction_grip.xml`, embodiment
-`trossen_wxai_base_real_friction_grip`, scene `tabletop_jenga_wxai_friction_grip.json`) is the
+`trossen_wxai_base_real_friction_grip`, scene `tabletop_jenga_wxai_friction_grip.yaml`) is the
 joint-friction model with:
 
 | Change | Value | Source |
@@ -405,7 +405,7 @@ centres the block (2.5 mm finger offset without it); it does not change the slip
 
 ## What is in the simulator now
 
-All off in `configs/grasp/tasks/jenga/grasp_wxai.json`.
+All off in `configs/grasp/tasks/jenga/grasp_wxai.yaml`.
 
 | Option (task JSON key) | What it models | Value used in runs |
 |---|---|---|
@@ -420,11 +420,11 @@ All off in `configs/grasp/tasks/jenga/grasp_wxai.json`.
 
 The fitted friction values live in the robot model
 `wxai_base_real_robot_friction.xml` (embodiment `trossen_wxai_base_real_friction`), selected by
-the scene `configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction.json`. The randomization option scales
+the scene `configs/scenes/jenga/tabletop_jenga_wxai_friction.yaml`. The randomization option scales
 whatever friction the scene's model has, so it only means something with that scene.
 
 The grip model `wxai_base_real_robot_friction_grip.xml` (embodiment
-`trossen_wxai_base_real_friction_grip`, scene `tabletop_jenga_wxai_friction_grip.json`) is that
+`trossen_wxai_base_real_friction_grip`, scene `tabletop_jenga_wxai_friction_grip.yaml`) is that
 model with the gripper changes in [The gripper's grip](#the-grippers-grip-squeeze-force-and-contact-softness).
 
 **Removed on 2026-11-12:** `action.joint_goal_time_s`, the sim model of the re-sent 50 ms
@@ -444,7 +444,7 @@ Things to know when changing the control rate to 10 Hz:
 
 ## The task file
 
-`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json` is the default task file. On branch
+`sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.yaml` is the default task file. On branch
 `pre-grasp-release-unification` it is, as written, the original policy's task. On 2026-12-17 grasp
 and release were unified: the actor sees `tcp_to_obj_pose` and `last_action` and no base-frame
 object pose, `w_arm_speed` is gone, and `w_joint_vel` / `w_action_rate` are -0.5 (scaled by the
@@ -470,14 +470,14 @@ environment from it.
 
 Edits that reproduce the past configurations (on that branch):
 
-| Configuration | Changes from `grasp_wxai.json` |
+| Configuration | Changes from `grasp_wxai.yaml` |
 |---|---|
-| Original policy | none; scene `tabletop_jenga_wxai.json` |
+| Original policy | none; scene `tabletop_jenga_wxai.yaml` |
 | Latency (v2) | `w_table_contact` -1.0; `object_pose_delay_s` 0.01; `action_hold_probability` 0.1 |
 | Interpolation | latency + `ee_goal_interpolation` true |
 | Gripper (v3) | interpolation + `gripper_goal_time_s` 0.5; `w_gripper_switch` -0.2 |
 | 10 Hz | gripper + `control_hz` 10.0; `episode_steps` 150 |
-| Joint model, 10 Hz (2026-11-11 18:09 run) | `control_hz` 10.0; `episode_steps` 150; `gripper_goal_time_s` 0.5; `ee_goal_interpolation` true; `command_delay_s` 0.006; `joint_friction.enabled` true; scene `tabletop_jenga_wxai_friction.json` |
+| Joint model, 10 Hz (2026-11-11 18:09 run) | `control_hz` 10.0; `episode_steps` 150; `gripper_goal_time_s` 0.5; `ee_goal_interpolation` true; `command_delay_s` 0.006; `joint_friction.enabled` true; scene `tabletop_jenga_wxai_friction.yaml` |
 | No curriculum, no randomization (used by tests) | `lift_threshold` 0.01; `curriculum.enabled` false; `stiffness_damping_enabled` false; `object_size_variants.enabled` false; `friction.enabled` false; both `object_pose_noise` sources disabled; on main also `w_joint_vel` and `w_action_rate` 0 |
 
 The sim tests build their variants the same way, in `sim/mujoco/tests/task_files.py`.

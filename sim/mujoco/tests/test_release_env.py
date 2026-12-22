@@ -1,4 +1,4 @@
-"""Release env on the tower task's start-state dataset (``data/release_starts/tower_wxai.pt``,
+"""Release env on the tape task's start-state dataset (``data/release_starts/tape_wxai.pt``,
 made by ``scripts/generate_release_starts.py``). Needs CUDA and that dataset; skips otherwise."""
 
 import json
@@ -8,23 +8,24 @@ import pytest
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
+from tabletop_sim.scene import read_config
 from tabletop_sim import CONFIGS_DIR
 from tabletop_sim.scene import load_scene_config
 from tabletop_sim.scene.release_config import load_release_task_config
-from tabletop_sim.tasks.common.mdp import task_state
+from tabletop_sim.tasks.common.mdp import physics_state, symmetry, task_state
 from tabletop_sim.tasks.release import env_cfg as rc
 from tabletop_sim.tasks.release import starts
-from tabletop_sim.tasks.release.mdp import current_rows, placement, rewards, terminations
+from tabletop_sim.tasks.release.mdp import current_rows, rewards, terminations
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 DEVICE = "cuda:0"
-SCENE = CONFIGS_DIR / "release" / "scenes" / "jenga" / "tabletop_jenga_tower_wxai.json"
-TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.json"
+SCENE = CONFIGS_DIR / "scenes" / "tape" / "tabletop_tape_box_ruler_wxai.yaml"
+TASK = CONFIGS_DIR / "release" / "tasks" / "tape" / "release_tape.yaml"
 NUM_ENVS = 32
 
 
 def _task_file(tmp: Path, dataset: Path, **edits) -> Path:
-  data = json.loads(TASK.read_text())
+  data = read_config(TASK)
   data["start"]["dataset"] = str(dataset)
   for key, value in edits.items():
     node = data
@@ -45,10 +46,13 @@ def dataset() -> Path:
   return path
 
 
-def _env(tmp: Path, dataset: Path, num_envs: int = NUM_ENVS, **edits) -> ManagerBasedRlEnv:
+def _env(tmp: Path, dataset: Path, num_envs: int = NUM_ENVS, drop_ends: bool = True, **edits) -> ManagerBasedRlEnv:
+  """``drop_ends`` False: an episode goes on after the roll, let go past the ruler's end, has fallen."""
   task = load_release_task_config(_task_file(tmp, dataset, **edits))
   cfg = rc.make_release_env_cfg_from_configs(load_scene_config(SCENE), task, None, num_envs)
   cfg.seed = 0
+  if not drop_ends:
+    cfg.terminations = {"time_out": cfg.terminations["time_out"]}
   return ManagerBasedRlEnv(cfg, device=DEVICE)
 
 
@@ -59,23 +63,43 @@ def _grasp_params(env) -> dict:
   return {k: p[k] for k in keys}
 
 
-def test_dataset_rows_are_held_and_inside_the_ball(dataset):
+def test_dataset_rows_are_near_the_transport_goal(dataset):
   data = torch.load(dataset, weights_only=False)
   meta = json.loads(starts.meta_path(dataset).read_text())
   task = load_release_task_config(TASK)
   assert data["variant_scale"].shape[0] == meta["rows"]
-  assert meta["kept"] >= meta["rows"] and meta["attempts"] >= meta["kept"]
-  delta = data["object_root_state"][:, :3] - data["goal_pose"][:, :3]
-  assert float(torch.linalg.norm(delta, dim=-1).max()) <= task.start.ball_radius + 1e-6
-  assert float(delta[:, 2].min()) >= task.start.min_height_above_goal - 0.002
-  assert data["support_names"] == ["base_block"]
+  assert data["support_names"] == ["box_ruler"]
+  tolerance = task.goals.transport_goal_tolerance
+  obj, goal = data["object_root_state"], data["transport_goal_pose"]
+  assert float(torch.linalg.norm(obj[:, :3] - goal[:, :3], dim=-1).max()) <= tolerance.position_m
+  turn = symmetry.symmetric_rotation_distance(goal[:, 3:], obj[:, 3:7], "spin_z")
+  assert float(torch.rad2deg(turn).max()) <= tolerance.rotation_deg
+  # The noise moved the destinations, not the release goals.
+  ref = data["reference_pose"]
+  pose = torch.tensor([task.goals.release_goal_pose], dtype=torch.float)
+  pos, quat = symmetry.goal_in_world(ref[:, :3], ref[:, 3:], ref[:, 3:], "none", pose[:, :3], pose[:, 3:])
+  assert torch.allclose(data["goal_pose"], torch.cat((pos, quat), -1), atol=1e-5)
+  assert float(goal[:, :3].std(dim=0).min()) > 0.001
+
+
+def test_reset_restores_the_recorded_physics(tmp_path, dataset):
+  """Exactly at difficulty 1, nominal at 0."""
+  for d in (0.0, 1.0):
+    env = _env(tmp_path, dataset, num_envs=8, **{"curriculum.initial_difficulty": d})
+    env.reset()
+    st, rows = current_rows(env)
+    now = physics_state.capture(env, "tape")
+    for key in physics_state.KEYS:
+      want = 1.0 + d * (st.tensors[key][rows] - 1.0)
+      assert torch.allclose(now[key], want, atol=1e-4), key
+    env.close()
 
 
 def test_reset_restores_rows_and_keeps_the_grasp(tmp_path, dataset):
   env = _env(tmp_path, dataset)
   env.reset()
   st, rows = current_rows(env)
-  obj, robot = env.scene["jenga"], env.scene["robot"]
+  obj, robot = env.scene["tape"], env.scene["robot"]
   want = st.tensors["object_root_state"][rows, :3] + env.scene.env_origins
   assert torch.allclose(obj.data.root_link_pos_w, want, atol=1e-5)
   assert torch.allclose(robot.data.joint_pos, st.tensors["robot_joint_pos"][rows], atol=1e-5)
@@ -130,21 +154,22 @@ def test_place_reward_and_topple_termination(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=4)
   env.reset()
   goal = env.command_manager.get_term(rc.COMMAND_NAME)
-  obj = env.scene["jenga"]
+  obj = env.scene["tape"]
   ocfg = env.reward_manager.get_term_cfg("place").params["object_cfg"]
   # Put the object exactly at a symmetric copy of the goal: place = 1.
-  pose = torch.cat((goal.goal_pos, placement.closest_symmetric_quat(goal.goal_quat, obj.data.root_link_quat_w, "box")), -1)
+  pose = torch.cat((goal.goal_pos, symmetry.closest_symmetric_quat(goal.goal_quat, obj.data.root_link_quat_w, "spin_z")), -1)
   obj.write_root_link_pose_to_sim(pose)
   env.sim.forward()
   r = rewards.place(env, rc.COMMAND_NAME, ocfg, 30.0, 2.0)
-  assert torch.allclose(r, torch.ones_like(r), atol=1e-4)
+  # float32 acos is off by about 1e-3 rad at zero, times the rotation scale 2.
+  assert torch.allclose(r, torch.ones_like(r), atol=5e-3)
   # Push the base block 5 cm: toppled (displacement > 3 cm) and disturbed.
-  base = env.scene["base_block"]
+  base = env.scene["box_ruler"]
   moved = torch.cat((base.data.root_link_pos_w + torch.tensor([0.05, 0, 0], device=DEVICE), base.data.root_link_quat_w), -1)
   base.write_root_link_pose_to_sim(moved)
   env.sim.forward()
-  assert bool(terminations.support_toppled(env, rc.COMMAND_NAME, ("base_block",), 30.0, 0.03).all())
-  assert float(rewards.support_disturb(env, rc.COMMAND_NAME, ("base_block",), 50.0, 5.0).min()) > 0.9
+  assert bool(terminations.support_toppled(env, rc.COMMAND_NAME, ("box_ruler",), 30.0, 0.03).all())
+  assert float(rewards.support_disturb(env, rc.COMMAND_NAME, ("box_ruler",), 50.0, 5.0).min()) > 0.9
   env.close()
 
 
@@ -171,7 +196,7 @@ def test_termination_counts_are_running_totals(tmp_path, dataset):
 def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
   """The gripper action scores the state in which the command switches to open and keeps the
   episode's minimum; released is multiplied by it. At full difficulty, so stillness counts."""
-  env = _env(tmp_path, dataset, num_envs=16, **{"curriculum.initial_difficulty": 1.0})
+  env = _env(tmp_path, dataset, num_envs=16, drop_ends=False, **{"curriculum.initial_difficulty": 1.0})
   grip = env.action_manager.get_term("gripper")
   params = dict(env.reward_manager.get_term_cfg("released").params)
   assert params["stillness_action_name"] == "gripper"
@@ -192,8 +217,9 @@ def test_release_rewards_scale_with_the_least_still_opening(tmp_path, dataset):
     return grip.release_stillness.clone(), hold, opened
 
   still, _, _ = open_after([0.0] * 6)
-  # Held still for 15 steps: about at rest (a block can still settle a few mm/s after the reset).
-  assert float(still.median()) > 0.95 and float(still.min()) > 0.9
+  # Zero actions for 15 steps: about at rest. The goal follows the measured pose, so the arm sinks
+  # at about 6 mm/s under the roll's weight.
+  assert float(still.min()) > 0.8
   moving, hold, opened = open_after([0.0, 0.0, -1.0, 0.0, 0.0, 1.0])  # descend and turn at full speed
   assert float(moving.median()) < 0.5
   # The rewards are the unscaled ones times the recorded value.
@@ -217,7 +243,7 @@ def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
   env = _env(tmp_path, dataset, num_envs=16, **{"curriculum.initial_difficulty": 1.0})
   grip = env.action_manager.get_term("gripper")
   goal = env.command_manager.get_term("release_goal")
-  obj = env.scene["jenga"]
+  obj = env.scene["tape"]
   assert {"release_stillness", "release_closeness", "release_quality"} <= set(env.metrics_manager.active_terms)
   dim = env.action_manager.total_action_dim
   env.reset()
@@ -226,14 +252,14 @@ def test_opening_away_from_the_goal_scores_low_closeness(tmp_path, dataset):
     env.step(hold)
   # The state the opening is scored on.
   d_pos = torch.linalg.norm(obj.data.root_link_pos_w - goal.goal_pos, dim=-1)
-  d_rot = placement.symmetric_rotation_distance(goal.goal_quat, obj.data.root_link_quat_w, goal.cfg.symmetry)
+  d_rot = symmetry.symmetric_rotation_distance(goal.goal_quat, obj.data.root_link_quat_w, goal.cfg.symmetry)
   opened = hold.clone(); opened[:, -1] = 1.0
   env.step(opened)
   task = load_release_task_config(TASK)
   expected = 1.0 - torch.tanh(task.release_closeness_pos_scale * d_pos + task.release_closeness_rot_scale * d_rot)
   assert float(d_pos.min()) > 0.01  # the starts hold the block above the goal
   assert torch.allclose(grip.release_closeness, expected, atol=1e-4)
-  assert float(grip.release_stillness.min()) > 0.9  # held still: only closeness is low
+  assert float(grip.release_stillness.min()) > 0.8  # held still: only closeness is low
   assert torch.allclose(grip.release_quality, grip.release_stillness * grip.release_closeness)
   assert float(grip.release_quality.median()) < 0.5
   env.close()
@@ -273,7 +299,7 @@ def test_retreat_ignores_the_release_score(tmp_path, dataset):
     env.step(a)
   params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height", "retreat_mode", "retreat_distance")}
   tcp_pos, _ = task_state.tcp_pose_w(env, cfg.params["tcp_cfg"])
-  obj_z = env.scene["jenga"].data.root_link_pos_w[:, 2]
+  obj_z = env.scene["tape"].data.root_link_pos_w[:, 2]
   lift = ((tcp_pos[:, 2] - obj_z) / cfg.params["retreat_height"]).clamp(0.0, 1.0)
   expected = rewards.let_go_at_goal(env, **params).float() * lift
   assert torch.allclose(rewards.retreat(env, **cfg.params), expected)
@@ -292,7 +318,7 @@ def test_retreat_distance_mode_measures_from_the_object_centre(tmp_path, dataset
     env.step(a)
   params = {k: v for k, v in cfg.params.items() if k not in ("tcp_cfg", "retreat_height", "retreat_mode", "retreat_distance")}
   tcp_pos, _ = task_state.tcp_pose_w(env, cfg.params["tcp_cfg"])
-  obj = env.scene["jenga"].data.root_link_pos_w
+  obj = env.scene["tape"].data.root_link_pos_w
   away = (torch.linalg.norm(tcp_pos - obj, dim=-1) / 0.08).clamp(0.0, 1.0)
   expected = rewards.let_go_at_goal(env, **params).float() * away
   assert torch.allclose(rewards.retreat(env, **cfg.params), expected)
@@ -301,7 +327,7 @@ def test_retreat_distance_mode_measures_from_the_object_centre(tmp_path, dataset
 
 def test_latch_open_keeps_the_gripper_open_and_scores_one_opening(tmp_path, dataset):
   """release_latch_open: after the first open command every command reads as open."""
-  env = _env(tmp_path, dataset, num_envs=8, release_latch_open=True)
+  env = _env(tmp_path, dataset, num_envs=8, drop_ends=False, release_latch_open=True, **{"action.gripper_goal_time_s": 0.0})
   grip = env.action_manager.get_term("gripper")
   dim = env.action_manager.total_action_dim
   close = torch.zeros(env.num_envs, dim, device=DEVICE); close[:, -1] = -1.0

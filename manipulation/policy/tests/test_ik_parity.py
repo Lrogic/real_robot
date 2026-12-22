@@ -13,7 +13,6 @@ Needs the wxai_mjlab env:
   /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests/test_ik_parity.py
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -27,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from manipulation.policy.actions import ee_delta_target, matrix_to_rotvec  # noqa: E402
 from manipulation.policy.ik import ARM_JOINTS, DifferentialIK  # noqa: E402
-from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig, read_sim_config  # noqa: E402
 from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -103,19 +102,16 @@ def test_subgoal_interpolates_from_start_to_goal(arm, cfg, ik):
         ik.set_goal(np.eye(4))
 
 
-def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik, tmp_path):
+def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.scene import load_task_config
-    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.scene import grasp_configs_from_dicts
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
-    task = json.loads(cfg.task_path.read_text())
+    task = read_sim_config(cfg.task_path)
     task.setdefault("action", {})["ee_goal_interpolation"] = True
-    task_path = tmp_path / "task.json"
-    task_path.write_text(json.dumps(task))
     # The scene's relative asset paths resolve against the folder of the scene it was trained from.
-    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
-    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1),
+    scene, task = grasp_configs_from_dicts(read_sim_config(cfg.scene_path), task, cfg.scene_dir)
+    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, task, None, 1),
                             device=DEVICE)
     try:
         env.reset()
@@ -150,22 +146,19 @@ def test_interpolated_substeps_match_mjlab_action(arm, cfg, ik, tmp_path):
         ik.set_goal(np.eye(4))
 
 
-def test_matches_mjlab_action(arm, cfg, ik, tmp_path):
+def test_matches_mjlab_action(arm, cfg, ik):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.scene import load_task_config
-    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.scene import grasp_configs_from_dicts
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
     # Every substep solves toward the full goal only with goal interpolation off, which is the
     # case compared here whatever the configured task uses (the interpolated case is
     # test_interpolated_substeps_match_mjlab_action).
-    task = json.loads(cfg.task_path.read_text())
+    task = read_sim_config(cfg.task_path)
     task.setdefault("action", {})["ee_goal_interpolation"] = False
-    task_path = tmp_path / "task.json"
-    task_path.write_text(json.dumps(task))
     # The scene's relative asset paths resolve against the folder of the scene it was trained from.
-    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
-    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1),
+    scene, task = grasp_configs_from_dicts(read_sim_config(cfg.scene_path), task, cfg.scene_dir)
+    env = ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, task, None, 1),
                             device=DEVICE)
     try:
         env.reset()

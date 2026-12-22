@@ -1,4 +1,4 @@
-"""Release goal: the clean goal pose and the relative objects' reset poses
+"""Release goal: the clean goal pose and the reference objects' reset poses
 (``ReleaseGoalCommand``), and the actor's noisy copy of the goal
 (``PerceivedGoal``)."""
 
@@ -12,7 +12,8 @@ import torch
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 from tabletop_sim.tasks.common.mdp import curriculum
 from tabletop_sim.tasks.common.mdp.perception import GaussianPoseNoise, clipped_gaussian, perturb_pose
-from tabletop_sim.tasks.release.mdp import events, placement
+from tabletop_sim.tasks.common.mdp import symmetry
+from tabletop_sim.tasks.release.mdp import events
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -57,7 +58,7 @@ class ReleaseGoalCommandCfg(CommandTermCfg):
 
 class ReleaseGoalCommand(_CaptureOnReset):
   """Per env: the clean goal pose (world) of the restored start row, and the
-  relative objects' poses right after the reset."""
+  reference objects' poses right after the reset."""
 
   cfg: ReleaseGoalCommandCfg
 
@@ -76,7 +77,7 @@ class ReleaseGoalCommand(_CaptureOnReset):
     return torch.cat((self.goal_pos, self.goal_quat), dim=-1)
 
   def closest_goal_quat(self, object_quat: torch.Tensor) -> torch.Tensor:
-    return placement.closest_symmetric_quat(self.goal_quat, object_quat, self.cfg.symmetry)
+    return symmetry.closest_symmetric_quat(self.goal_quat, object_quat, self.cfg.symmetry)
 
   def _update_command(self, env_ids: torch.Tensor | None) -> None:
     ids = self._pending(env_ids)

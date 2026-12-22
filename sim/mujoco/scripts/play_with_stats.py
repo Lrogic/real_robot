@@ -318,8 +318,8 @@ def main() -> None:
     allow_abbrev=False,  # mjlab's --video must not be read as --video-envs
   )
   parser.add_argument("--skill", choices=("grasp", "release"), default="grasp")
-  parser.add_argument("--scene", default=None, help="scene JSON (default: the skill's)")
-  parser.add_argument("--task", default=None, help="task JSON (default: the skill's)")
+  parser.add_argument("--scene", default=None, help="scene file (default: the skill's)")
+  parser.add_argument("--task", default=None, help="task file (default: the skill's)")
   parser.add_argument("--action-space", choices=ACTION_SPACES, default=None)
   parser.add_argument(
     "--log-interval",

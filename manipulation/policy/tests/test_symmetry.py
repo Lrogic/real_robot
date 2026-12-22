@@ -20,7 +20,7 @@ from manipulation.policy.symmetry import (  # noqa: E402
     select_closest,
 )
 
-# Training reset orientation of the jenga block (tabletop_jenga_wxai.json).
+# Training reset orientation of the jenga block (tabletop_jenga_wxai.yaml).
 R_TRAIN = obs.quat_wxyz_to_matrix([0.5, 0.5, -0.5, 0.5])
 
 

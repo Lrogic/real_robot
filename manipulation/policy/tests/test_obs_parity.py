@@ -10,7 +10,6 @@ Needs the wxai_mjlab env and a CUDA device:
   /opt/conda-envs/wxai_mjlab/bin/python -m pytest real_robot/manipulation/policy/tests/test_obs_parity.py
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from manipulation.policy import observations as obs  # noqa: E402
-from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig, read_sim_config  # noqa: E402
 from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -56,22 +55,19 @@ def test_config_matches_embodiment(arm, cfg):
     assert all(arm.ready_gripper == emb.ready_joint_pos[n] for n in emb.gripper_joint_names)
 
 
-def test_actor_observation_parity(cfg, tmp_path):
+def test_actor_observation_parity(cfg):
     from mjlab.envs import ManagerBasedRlEnv
-    from tabletop_sim.scene import load_task_config
-    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.scene import grasp_configs_from_dicts
     from tabletop_sim.tasks.grasp.env_cfg import PERCEPTION_NAME, make_grasp_env_cfg_from_configs
     from tabletop_sim.tasks.grasp.mdp import task_state
 
-    task = json.loads(cfg.task_path.read_text())
+    task = read_sim_config(cfg.task_path)
     for source in task["domain_randomization"]["object_pose_noise"].values():
         source["enabled"] = False
-    task_path = tmp_path / "task.json"
-    task_path.write_text(json.dumps(task))
 
     # The scene's relative asset paths resolve against the folder of the scene it was trained from.
-    scene = SceneConfig.from_dict(json.loads(cfg.scene_path.read_text()), base_dir=cfg.scene_dir)
-    env_cfg = make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, NUM_ENVS)
+    scene, task = grasp_configs_from_dicts(read_sim_config(cfg.scene_path), task, cfg.scene_dir)
+    env_cfg = make_grasp_env_cfg_from_configs(scene, task, None, NUM_ENVS)
     env_cfg.seed = 0
     env = ManagerBasedRlEnv(env_cfg, device=DEVICE)
     try:

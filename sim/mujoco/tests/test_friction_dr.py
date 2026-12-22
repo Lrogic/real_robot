@@ -12,6 +12,7 @@ import torch
 
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.scene import Scene
+from tabletop_sim.scene import read_config
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.embodiments.base import finger_collision_geoms, load_spec
 from tabletop_sim.scene import ConfigError, FrictionRandomizationConfig, load_scene_config, load_task_config
@@ -42,7 +43,7 @@ def _write(path: Path, data: dict) -> Path:
 
 
 def _task(tmp_path: Path, variants: bool = True, **friction) -> Path:
-  data = json.loads(FRICTION_TASK.read_text())
+  data = read_config(FRICTION_TASK)
   dr = data["domain_randomization"]
   dr["object_size_variants"]["enabled"] = variants
   dr["object_size_variants"]["scales"] = [0.9, 1.0, 1.1]
@@ -53,7 +54,7 @@ def _task(tmp_path: Path, variants: bool = True, **friction) -> Path:
 
 
 def _jenga_scene(tmp_path: Path, embodiment: str = "menagerie_wxai", table_last: bool = False) -> Path:
-  data = json.loads(JENGA_SCENE.read_text())
+  data = read_config(JENGA_SCENE)
   data["robot"]["embodiment"] = embodiment
   for obj in data["objects"]:
     for key in ("asset_path", "texture_path"):
@@ -122,9 +123,10 @@ def test_config_rejects(tmp_path, override, match):
 
 
 def test_needs_support_object(tmp_path):
-  # The default cube scene has no support_surface.
+  scene = read_config(CUBE_SCENE)
+  del scene["support_surface"]
   with pytest.raises(ConfigError, match="support_surface"):
-    make_grasp_env_cfg(CUBE_SCENE, _task(tmp_path, variants=False))
+    make_grasp_env_cfg(_write(tmp_path / "scene.json", scene), _task(tmp_path, variants=False))
 
 
 @needs_jenga
@@ -138,7 +140,7 @@ def test_disabled_adds_nothing(tmp_path):
   # Robot XML geoms keep their (empty) names, so geom friction mixing applies.
   assert mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "robot/gripper_left_collision_0") == -1
   # Same model as without the friction block at all.
-  data = json.loads(task.read_text())
+  data = read_config(task)
   del data["domain_randomization"]["friction"]
   _, ref = _compiled(scene, _write(tmp_path / "ref.json", data))
   assert m.ngeom == ref.ngeom and m.nbody == ref.nbody

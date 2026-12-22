@@ -1,15 +1,15 @@
 """Check and show the desired grasps of ``task.grasp_compatibility`` before training
 (plain mujoco + numpy: no mjlab, no torch, no GPU).
 
-  python scripts/view_grasp_targets.py --scene SCENE.json --tasks T1.json T2.json ...
+  python scripts/view_grasp_targets.py --scene SCENE.yaml --tasks T1.yaml T2.yaml ...
       [--png grasp_targets.png] [--physics] [--viewer NAME]
-  python scripts/view_grasp_targets.py --scene SCENE.json --sweep-pitch FRONT.json
+  python scripts/view_grasp_targets.py --scene SCENE.yaml --sweep-pitch FRONT.yaml
       [--pitch-max-deg 30 --pitch-step-deg 2.5]
 
 For each task (its enabled ``grasp_compatibility`` block, labelled by the file name) and every
 cell of a grid over the object reset region (disk centre and its 4 edge points x size scales
 0.9 / 1.0 / 1.1), the desired TCP pose is put in the world as training defines it: the object's
-symmetric copy closest to ``canonical_quat``, the target position times the size scale. Then:
+symmetric copy closest to its nominal orientation in the scene, the target position times the size scale. Then:
 
 - **IK:** damped least squares on the arm joints from several seeds. A cell passes if the TCP
   reaches the pose (1 mm, 1 deg) with every arm joint inside the embodiment's soft limits
@@ -27,7 +27,7 @@ symmetric copy closest to ``canonical_quat``, the target position times the size
   ``grasp_max_closure``), the object's lift, and its slip and tilt relative to the TCP.
   A sanity check that the targets and thresholds are physically achievable, not an evaluation.
 
-``--sweep-pitch FRONT.json`` repeats the IK and table checks for that task with its target
+``--sweep-pitch FRONT.yaml`` repeats the IK and table checks for that task with its target
 quaternion replaced by a downward pitch Ry(theta) (theta = 0, step, ... max) and prints the
 smallest theta at which every cell passes.
 
@@ -40,6 +40,7 @@ Robot models: the WXAI base embodiments (constants below mirror ``embodiments/``
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib.util
 import math
 import struct
@@ -75,7 +76,7 @@ LIFT_M = 0.03
 
 
 def _load_config_module():
-  """tabletop_sim.scene.config by path (stdlib only; the package import pulls in mjlab)."""
+  """tabletop_sim.scene.config by path (needs only pyyaml; the package import pulls in mjlab)."""
   path = ROOT / "src" / "tabletop_sim" / "scene" / "config.py"
   spec = importlib.util.spec_from_file_location("_tabletop_scene_config", path)
   module = importlib.util.module_from_spec(spec)
@@ -464,7 +465,7 @@ def ik_check(scene, task, c, quiet=False):
   for s in SCALES:
     w = build_world(scene, s)
     center = scene.manipulated.initial_poses[0][:2]
-    for xy in reset_cells(task.domain_randomization.object_reset_radius, center):
+    for xy in reset_cells(scene.manipulated.pose_randomization.xy_radius, center):
       place_object(w, xy, 0.0)
       p, q = target_world(w, c, s)
       qs, ep, er, margin = best_ik(w, p, q)
@@ -494,7 +495,7 @@ def physics_check(scene, task, c, yaw=math.radians(45.0)):
     w = build_world(scene, s)
     m, d = w.model, w.data
     center = scene.manipulated.initial_poses[0][:2]
-    for xy in reset_cells(task.domain_randomization.object_reset_radius, center):
+    for xy in reset_cells(scene.manipulated.pose_randomization.xy_radius, center):
       mujoco.mj_resetData(m, d)
       place_object(w, xy, yaw)
       p, q = target_world(w, c, s)
@@ -675,9 +676,20 @@ def main() -> None:
   cfg = _load_config_module()
   scene = cfg.load_scene_config(args.scene)
 
+  def target_of(task):
+    """The resolved block plus the scene's symmetry and nominal orientation (base frame)."""
+    c = task.grasp_compatibility.resolve_target(scene.manipulated_object)
+    nominal = qunique(qmul(qinv(np.array(scene.robot.base_pose[3:])), scene.manipulated.nominal_pose[3:]))
+    fields = {f.name: getattr(c, f.name) for f in dataclasses.fields(c)}
+    return Target(**fields, symmetry=scene.manipulated.symmetry, canonical_quat=tuple(nominal))
+
+  Target = dataclasses.make_dataclass(
+    "Target", [f.name for f in dataclasses.fields(cfg.GraspCompatibilityConfig)] + ["symmetry", "canonical_quat"],
+    frozen=True,
+  )
   if args.sweep_pitch:
-    task = cfg.load_task_config(args.sweep_pitch)
-    c0 = task.grasp_compatibility
+    task = cfg.load_grasp_configs(args.scene, args.sweep_pitch)[1]
+    c0 = target_of(task)
     found = None
     theta = 0.0
     while theta <= args.pitch_max_deg + 1e-9:
@@ -696,11 +708,11 @@ def main() -> None:
 
   items = []
   for t in args.tasks:
-    task = cfg.load_task_config(t)
-    c = task.grasp_compatibility
-    if not c.enabled:
+    task = cfg.load_grasp_configs(args.scene, t)[1]
+    if not task.grasp_compatibility.enabled:
       print(f"{t.name}: grasp_compatibility disabled, skipped")
       continue
+    c = target_of(task)
     items.append((t.stem, c, task))
   for name, c, task in items:
     print(f"{name}: target {c.target_position} m, q {tuple(round(v, 4) for v in c.target_quaternion)}, "

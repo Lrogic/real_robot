@@ -206,6 +206,16 @@ class DeltaJointPositionAction(ActionTerm):
 # Gripper control.
 
 
+def timed_move(
+  start: torch.Tensor, target: torch.Tensor, elapsed_s: torch.Tensor, goal_time_s: float
+) -> torch.Tensor:
+  """Position target ``elapsed_s`` into a move that takes ``goal_time_s``, the Trossen driver's
+  rule: a quintic (zero end velocity and acceleration) above 0.2 s, else linear."""
+  tau = (elapsed_s / goal_time_s).clamp(max=1.0)
+  s = tau**3 * (10.0 - 15.0 * tau + 6.0 * tau**2) if goal_time_s > 0.2 else tau
+  return torch.where(tau >= 1.0, target, start + (target - start) * s)
+
+
 @dataclass(kw_only=True)
 class GripperActionCfg(ActionTermCfg):
   """Single-dimensional gripper command on the actuated carriage joint.
@@ -302,11 +312,8 @@ class GripperAction(ActionTerm):
     if not self._timed:
       return self._target
     self._move_substeps += 1
-    goal_time = self.cfg.goal_time_s
-    tau = (self._move_substeps * (self._env.physics_dt / goal_time)).clamp(max=1.0).unsqueeze(-1)
-    s = tau**3 * (10.0 - 15.0 * tau + 6.0 * tau**2) if goal_time > 0.2 else tau
-    moving = self._move_start + (self._target - self._move_start) * s
-    return torch.where(tau >= 1.0, self._target, moving)
+    elapsed = (self._move_substeps * self._env.physics_dt).unsqueeze(-1)
+    return timed_move(self._move_start, self._target, elapsed, self.cfg.goal_time_s)
 
   def apply_actions(self) -> None:
     bias = self._entity.data.encoder_bias[:, self._joint_ids]

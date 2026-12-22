@@ -61,8 +61,8 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
 # --video-interval counts policy steps, hence the multiplication.
 python -u scripts/train.py \
-    --scene configs/grasp/scenes/tape/tabletop_tape_wxai_friction_grip_base8mm.json \
-    --task configs/grasp/tasks/tape/grasp_tape_10hz.json \
+    --scene configs/scenes/tape/tabletop_tape_wxai_friction_grip_base8mm.yaml \
+    --task configs/grasp/tasks/tape/grasp_tape_10hz.yaml \
     --num-envs "$NUM_ENVS" \
     --agent.experiment-name "$EXPERIMENT" \
     --agent.num-steps-per-env "$STEPS" \

@@ -2,7 +2,7 @@
 on the release task (which needs a start-state dataset from
 ``scripts/generate_release_starts.py``).
 
-  python scripts/train.py [--skill grasp|release] [--scene JSON] [--task JSON]
+  python scripts/train.py [--skill grasp|release] [--scene YAML] [--task YAML]
                           [--action-space NAME] [--num-envs N] [mjlab TrainConfig flags ...]
 
 Any remaining flags go to mjlab's TrainConfig, e.g. ``--agent.max-iterations
@@ -10,8 +10,8 @@ Any remaining flags go to mjlab's TrainConfig, e.g. ``--agent.max-iterations
 ManiSkill run's values), ``--agent.logger wandb``, ``--video True``.
 Logs are written to ``logs/rsl_rl/<experiment_name>/`` under the current dir.
 Next to mjlab's ``params/env.yaml`` and ``agent.yaml``, each run folder gets
-``params/scene.json`` and ``params/task.json`` (copies of the files as they
-were at launch) and ``params/source.json`` (their paths, the action space, the
+``params/scene.json`` and ``params/task.json`` (the two configs' contents at
+launch, as JSON, with a grasp task's ``target_file`` replaced by the target it held) and ``params/source.json`` (their paths, the action space, the
 command line and the repo commit). Release runs also get
 ``params/release_starts_meta.json``, the start-state dataset's metadata.
 """
@@ -29,7 +29,7 @@ import mjlab.scripts.train as mjlab_train
 import tyro
 from mjlab.scripts.train import TrainConfig, launch_training
 from mjlab.tasks.registry import load_rl_cfg
-from tabletop_sim.scene import ACTION_SPACES, load_scene_config
+from tabletop_sim.scene import ACTION_SPACES, load_grasp_configs, load_scene_config, read_config
 from tabletop_sim.tasks.grasp import TASK_IDS, make_grasp_env_cfg
 from tabletop_sim.tasks.grasp.env_cfg import DEFAULT_SCENE, DEFAULT_TASK
 from tabletop_sim.tasks.release import env_cfg as release_env_cfg
@@ -45,10 +45,24 @@ def _git(*args: str) -> str | None:
   return out.stdout.strip()
 
 
+def _task_with_target(scene: str, task: str) -> dict:
+  """The grasp task's contents, with the target read from ``target_file`` written out: the run
+  stays readable on its own when the file changes or moves."""
+  data = read_config(Path(task))
+  block = data.get("grasp_compatibility") or {}
+  if block.get("enabled") and block.get("target_file") is not None:
+    scene_cfg, task_cfg = load_grasp_configs(scene, task)
+    target = task_cfg.grasp_compatibility.resolve_target(scene_cfg.manipulated_object)
+    block["target_position"] = list(target.target_position)
+    block["target_quaternion"] = list(target.target_quaternion)
+    block["target_file"] = None
+  return data
+
+
 def _save_sources_with_run(
-  scene: str, task: str, action_space: str, extra: dict[str, bytes] | None = None
+  scene: str, task: str, action_space: str, task_data: dict, extra: dict[str, bytes] | None = None
 ) -> None:
-  """Make every run write its scene and task JSONs into ``<run>/params``.
+  """Make every run write its scene and task into ``<run>/params``.
 
   mjlab names the run folder inside ``launch_training``, so this wraps the
   ``run_train`` it calls. The files are read here, before the env is built.
@@ -56,8 +70,8 @@ def _save_sources_with_run(
   scene_path, task_path = Path(scene).resolve(), Path(task).resolve()
   status = _git("status", "--porcelain")
   files = {
-    "scene.json": scene_path.read_bytes(),
-    "task.json": task_path.read_bytes(),
+    "scene.json": json.dumps(read_config(scene_path), indent=2).encode(),
+    "task.json": json.dumps(task_data, indent=2).encode(),
     "source.json": json.dumps(
       {
         "scene": str(scene_path),
@@ -88,8 +102,8 @@ def main() -> None:
     description=__doc__, add_help=False, formatter_class=argparse.RawDescriptionHelpFormatter
   )
   parser.add_argument("--skill", choices=("grasp", "release"), default="grasp")
-  parser.add_argument("--scene", default=None, help="scene JSON (default: the skill's)")
-  parser.add_argument("--task", default=None, help="task JSON (default: the skill's)")
+  parser.add_argument("--scene", default=None, help="scene file (default: the skill's)")
+  parser.add_argument("--task", default=None, help="task file (default: the skill's)")
   parser.add_argument(
     "--action-space", choices=ACTION_SPACES, default=None, help="override scene's action space"
   )
@@ -117,6 +131,7 @@ def main() -> None:
   else:
     task_id = TASK_IDS[action_space]
     env_cfg = make_grasp_env_cfg(ours.scene, ours.task, action_space, ours.num_envs)
+  task_data = read_config(Path(ours.task)) if release else _task_with_target(ours.scene, ours.task)
   args = tyro.cli(
     TrainConfig,
     args=rest,
@@ -124,7 +139,7 @@ def main() -> None:
     prog=f"{sys.argv[0]}",
     config=mjlab.TYRO_FLAGS,
   )
-  _save_sources_with_run(ours.scene, ours.task, action_space, extra)
+  _save_sources_with_run(ours.scene, ours.task, action_space, task_data, extra)
   launch_training(task_id=task_id, args=args)
 
 

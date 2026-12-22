@@ -1,5 +1,5 @@
-"""Grasp reset events: object placement, optionally seated on the support surface by
-size variant. The domain randomization events are in ``tasks/common/mdp/events.py``."""
+"""Grasp reset events: placement of the scene's objects, the manipulated one optionally seated
+on the support surface by size variant. The domain randomization events are in ``tasks/common/mdp/events.py``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import torch
 
 from mjlab.envs.mdp.events import resolve_env_ids
 from mjlab.managers.manager_base import ManagerTermBase
-from mjlab.utils.lab_api.math import quat_from_angle_axis, quat_mul
+from mjlab.utils.lab_api.math import quat_apply, quat_from_angle_axis, quat_mul
 from tabletop_sim.tasks.common.mdp import object_size
 
 if TYPE_CHECKING:
@@ -42,6 +42,20 @@ def reset_object_from_pose_list(
     entity.write_root_state_to_sim(state, env_ids=env_ids)
 
 
+def _sample_disk_and_yaw(
+  env: ManagerBasedRlEnv, n: int, radius: float, yaw_range_deg: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """``(n, 3)`` horizontal offsets uniform over a disk's area, and ``(n, 4)`` world z turns
+  uniform in ``[-yaw_range_deg, yaw_range_deg]``."""
+  angle = torch.rand(n, device=env.device) * (2.0 * math.pi)
+  # Square-root keeps the sample uniform over the disk area.
+  radial = radius * torch.sqrt(torch.rand(n, device=env.device))
+  offset = torch.stack((radial * torch.cos(angle), radial * torch.sin(angle), torch.zeros_like(angle)), -1)
+  yaw = (torch.rand(n, device=env.device) * 2.0 - 1.0) * math.radians(yaw_range_deg)
+  z_axis = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(n, 3)
+  return offset, quat_from_angle_axis(yaw, z_axis)
+
+
 def _sample_xy_in_disk_with_yaw(
   env: ManagerBasedRlEnv,
   env_ids: torch.Tensor,
@@ -51,22 +65,39 @@ def _sample_xy_in_disk_with_yaw(
 ) -> torch.Tensor:
   """World-frame root states for :func:`reset_object_xy_in_disk_with_yaw`."""
   state = entity.data.default_root_state[env_ids].clone()
-  state[:, 0:3] += env.scene.env_origins[env_ids]
-  n = len(env_ids)
-  angle = torch.rand(n, device=env.device) * (2.0 * math.pi)
-  # Square-root keeps the sample uniform over the disk area.
-  radial = radius * torch.sqrt(torch.rand(n, device=env.device))
-  state[:, 0] += radial * torch.cos(angle)
-  state[:, 1] += radial * torch.sin(angle)
-
-  # Uniform yaw in [-yaw_range_deg, yaw_range_deg], converted to radians.
-  yaw_range = math.radians(yaw_range_deg)
-  yaw = (torch.rand(n, device=env.device) * 2.0 - 1.0) * yaw_range
-  z_axis = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(n, 3)
-  yaw_quat = quat_from_angle_axis(yaw, z_axis)
+  offset, yaw_quat = _sample_disk_and_yaw(env, len(env_ids), radius, yaw_range_deg)
+  state[:, 0:3] += env.scene.env_origins[env_ids] + offset
   # Left-multiply so the rotation is about the world z-axis.
   state[:, 3:7] = quat_mul(yaw_quat, state[:, 3:7])
   return state
+
+
+def reset_unit_in_disk_with_yaw(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  entity_names: tuple[str, ...],
+  frame_position: tuple[float, float, float],
+  radius: float,
+  yaw_range_deg: float,
+) -> None:
+  """Move a scene placement unit (an object, or a group with fixed relative poses) as one rigid
+  piece: every member's default pose is turned by one world z yaw about ``frame_position``
+  (relative to the env origin) and shifted by one offset uniform over a disk. Velocities are
+  zero. Static members move too."""
+  env_ids = resolve_env_ids(env, env_ids)
+  offset, yaw_quat = _sample_disk_and_yaw(env, len(env_ids), radius, yaw_range_deg)
+  frame = torch.tensor(frame_position, dtype=torch.float, device=env.device)
+  origins = env.scene.env_origins[env_ids]
+  for name in entity_names:
+    entity: Entity = env.scene[name]
+    default = entity.data.default_root_state[env_ids, :7]
+    state = torch.zeros(len(env_ids), 13, device=env.device)
+    state[:, :3] = origins + frame + offset + quat_apply(yaw_quat, default[:, :3] - frame)
+    state[:, 3:7] = quat_mul(yaw_quat, default[:, 3:7])
+    if entity.is_fixed_base:
+      entity.write_mocap_pose_to_sim(state[:, :7], env_ids=env_ids)
+    else:
+      entity.write_root_state_to_sim(state, env_ids=env_ids)
 
 
 def reset_object_xy_in_disk_with_yaw(

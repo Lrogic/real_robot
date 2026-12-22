@@ -9,15 +9,15 @@ sim:
   # Each of scene and task: a path is used as given; null reads the copy the checkpoint's run
   # saved (<run>/params/scene.json, task.json; runs since 2026-11-10), and is an error when
   # the run has none. The original policy's run predates the copies, so both are set for it:
-  # grasp_wxai.json is the one checked-in task and is that policy's task as written.
+  # grasp_wxai.yaml is the one checked-in task and is that policy's task as written.
   # Flat block (lying on its broad face), base 8.1 mm above the table: needs both arms' joint
   # offsets set (docs/arm_joint_offsets.md).
-  scene: ../../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_flat_wxai_friction_grip_base8mm.json
-  task: ../../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp_table_contact.json
+  scene: ../../../../../sim/mujoco/configs/scenes/jenga/tabletop_jenga_flat_wxai_friction_grip_base8mm.yaml
+  task: ../../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp_table_contact.yaml
   # Upright-block policy (joint_friction-no_slip_interpolation):
-  # scene: ../../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction_grip.json
-  # scene: ../../../../../sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction.json
-  # task: ../../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp.json
+  # scene: ../../../../../sim/mujoco/configs/scenes/jenga/tabletop_jenga_wxai_friction_grip.yaml
+  # scene: ../../../../../sim/mujoco/configs/scenes/jenga/tabletop_jenga_wxai_friction.yaml
+  # task: ../../../../../sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai_grip_interp.yaml
 
 object:
   # The tracked object to build observations for. null finds the one whose saved mesh is the

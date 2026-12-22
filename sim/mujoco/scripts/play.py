@@ -2,7 +2,7 @@
 
   python scripts/play.py --checkpoint-file logs/rsl_rl/.../model_1000.pt
   python scripts/play.py --agent random --num-envs 4
-  python scripts/play.py --scene my_scene.json --task my_task.json --agent zero
+  python scripts/play.py --scene my_scene.yaml --task my_task.yaml --agent zero
   python scripts/play.py --skill release --checkpoint-file logs/rsl_rl/.../model_N.pt
 
 Remaining flags go to mjlab's PlayConfig (``--viewer viser``, ``--video`` ...).
@@ -27,8 +27,8 @@ def main() -> None:
     description=__doc__, add_help=False, formatter_class=argparse.RawDescriptionHelpFormatter
   )
   parser.add_argument("--skill", choices=("grasp", "release"), default="grasp")
-  parser.add_argument("--scene", default=None, help="scene JSON (default: the skill's)")
-  parser.add_argument("--task", default=None, help="task JSON (default: the skill's)")
+  parser.add_argument("--scene", default=None, help="scene file (default: the skill's)")
+  parser.add_argument("--task", default=None, help="task file (default: the skill's)")
   parser.add_argument("--action-space", choices=ACTION_SPACES, default=None)
   ours, rest = parser.parse_known_args()
   if "-h" in rest or "--help" in rest:

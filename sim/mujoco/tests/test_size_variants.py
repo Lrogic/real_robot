@@ -14,6 +14,7 @@ import torch
 from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.utils.lab_api.math import quat_apply
+from tabletop_sim.scene import read_config
 from tabletop_sim.scene import (
   ConfigError,
   ObjectSizeVariantsConfig,
@@ -52,7 +53,7 @@ def _write(path: Path, data: dict) -> Path:
 
 
 def _task(tmp_path: Path, **variants) -> Path:
-  data = json.loads(SIZE_TASK.read_text())
+  data = read_config(SIZE_TASK)
   data["domain_randomization"]["object_size_variants"].update(variants)
   return _write(tmp_path / "task.json", data)
 
@@ -113,7 +114,7 @@ def _mesh_object(tmp_path: Path, kind: str, **extra) -> dict:
 
 
 def _scene_with(tmp_path: Path, obj: dict, **scene_extra) -> Path:
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   data["objects"] = [data["objects"][0], obj]
   data["manipulated_object"] = obj["name"]
   data["support_surface"] = {"object": "table"}
@@ -153,7 +154,7 @@ def test_default_scales_and_disabled_by_default():
   ],
 )
 def test_size_variant_config_rejects(tmp_path, bad, match):
-  data = json.loads(SIZE_TASK.read_text())
+  data = read_config(SIZE_TASK)
   data["domain_randomization"]["object_size_variants"] = bad
   with pytest.raises(ConfigError, match=match):
     load_task_config(_write(tmp_path / "task.json", data))
@@ -166,7 +167,7 @@ def test_support_surface_from_table_top():
 
 
 def _scene_dict(**overrides) -> dict:
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   data.update(overrides)
   return data
 

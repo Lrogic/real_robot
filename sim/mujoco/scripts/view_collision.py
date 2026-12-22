@@ -43,7 +43,7 @@ _MESH_EXTENSIONS = (".obj", ".stl")
 
 
 def _load_scene_config_module():
-  """tabletop_sim.scene.config by file path: it is stdlib-only, but importing it
+  """tabletop_sim.scene.config by file path: it needs only pyyaml, but importing it
   through the package would pull in the mjlab scene builder."""
   path = Path(__file__).resolve().parents[1] / "src" / "tabletop_sim" / "scene" / "config.py"
   spec = importlib.util.spec_from_file_location("_tabletop_scene_config", path)

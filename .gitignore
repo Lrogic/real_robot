@@ -32,3 +32,9 @@ manipulation/sim_monitor/models/
 # Slurm job logs and offline W&B runs
 sbatch/*.out
 sim/mujoco/wandb/
+
+# Grasp discovery runs (scripts/discover_grasps.py): keep the selected grasp and its scores.
+sim/mujoco/results/**
+!sim/mujoco/results/*/
+!sim/mujoco/results/*/best_grasp.yaml
+!sim/mujoco/results/*/summary.json

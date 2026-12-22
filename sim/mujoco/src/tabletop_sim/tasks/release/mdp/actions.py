@@ -21,7 +21,7 @@ import torch
 
 from tabletop_sim.tasks.common.mdp.actions import GripperAction, GripperActionCfg
 from tabletop_sim.tasks.common.mdp import curriculum
-from tabletop_sim.tasks.release.mdp import placement
+from tabletop_sim.tasks.common.mdp import symmetry
 from tabletop_sim.tasks.common.mdp.task_state import stillness_from_speeds
 
 if TYPE_CHECKING:
@@ -98,7 +98,7 @@ class HeldGripperAction(GripperAction):
       s = stillness_from_speeds(lin, ang, self.cfg.stillness_speed_scale, self.cfg.stillness_spin_scale)
       goal = self._env.command_manager.get_term(self.cfg.closeness_command)
       d_pos = torch.linalg.norm(data.root_link_pos_w - goal.goal_pos, dim=-1)  # type: ignore[attr-defined]
-      d_rot = placement.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
+      d_rot = symmetry.symmetric_rotation_distance(goal.goal_quat, data.root_link_quat_w, goal.cfg.symmetry)  # type: ignore[attr-defined]
       c = 1.0 - torch.tanh(self.cfg.closeness_pos_scale * d_pos + self.cfg.closeness_rot_scale * d_rot)
       quality = c * (1.0 - curriculum.episode_difficulty(self._env) * (1.0 - s))
       for buf, v in ((self.release_stillness, s), (self.release_closeness, c), (self.release_quality, quality)):

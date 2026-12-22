@@ -1,0 +1,128 @@
+# Motion planning, grasp discovery and release start generation. This file lists every option.
+# Task quantities (closure time, grasp detection, lift height, noise, physics ranges, goals) come
+# from the scene and task files.
+
+planner:
+  backend: curobo_v2
+
+  # Extra clearance (m) of the arm and gripper body. The fingers get none.
+  collision_margin_m: 0.005
+
+  # Extra clearance (m) of the held object on the way to the transport goal, and at it. None during
+  # the lift and the shaking. It also covers what the spheres below leave out of the object.
+  held_object_margin_m: 0.010
+
+  # Shares of the joint velocity limits (embodiment) and of max_acceleration (rad/s^2).
+  velocity_scale: 0.5
+  acceleration_scale: 0.5
+  max_acceleration: 15.0
+  max_jerk: 500.0
+
+  max_attempts: 5
+  timeout_s: 5.0
+
+  # Problems solved together, each with its own collision world (GPU memory).
+  batch_size: 64
+  ik_seeds: 32
+  trajopt_seeds: 4
+  position_tolerance_m: 0.002
+  rotation_tolerance_deg: 1.5
+  interpolation_dt_s: 0.02
+
+  # Spheres that stand for the carried object: more follow its shape more closely, but are slower.
+  # null: as many as cuRobo's own rule gives (one per 15 cm^3 of the bounding box, 3 to 100).
+  held_object_spheres: 100
+
+  # Equivalent goal orientations of a symmetric object that a transport may try, closest first.
+  symmetry_attempts: 8
+
+# Joint trajectories to actuator targets.
+execution:
+  # Rate of new joint targets (Hz). null: every physics step, as the policies' IK.
+  command_hz: null
+
+  # The jump from the last commanded target to the trajectory fades out over this long (s).
+  blend_s: 0.3
+
+  # At the end of a trajectory, the target goes this many times the remaining joint error past the
+  # final position, by at most the limit (rad): dry friction makes the arm creep up to it otherwise.
+  settle_gain: 4.0
+  settle_limit_rad: 0.05
+
+  # Failure limits: joint tracking error (rad), and force (N) of a contact that is not intended.
+  tracking_tolerance_rad: 0.3
+  collision_force_n: 1.0
+
+  # Waited at the end of every motion (s).
+  settle_s: 0.4
+
+grasp_sampling:
+  num_candidates: 100000
+
+  # Each candidate takes one random cell of this grid over the object, seen along its own orientation:
+  # [closing direction, across the fingers], and depth.
+  lateral_samples: [10, 10]
+  depth_samples: 5
+
+  # Approach direction and turn about it. Elevation 90: straight down; 0: horizontal.
+  azimuth_range_deg: [-180, 180]
+  elevation_range_deg: [0, 90]
+  roll_range_deg: [-180, 180]
+
+  # Total gap between the finger pads before closing (m).
+  gripper_openings_m: [0.024, 0.046, 0.080]
+
+grasp_evaluation:
+  # Drop grasps with no IK solution at the transport goal before planning.
+  preliminary_transport_ik: false
+
+  # Share of the finger pads with object between them, and allowed overlap before closing (m).
+  min_pad_contact: 0.05
+  penetration_tolerance_m: 0.001
+
+  # Waited after the closure (s), then control steps held at the lift goal.
+  close_settle_s: 0.3
+  stable_hold_steps: 10
+
+  # How far the object may move in the grip.
+  max_relative_slip_m: 0.01
+  max_relative_rotation_deg: 10
+
+robustness:
+  perception_trials: 20
+  workspace_trials: 50
+  combined_trials: 100
+
+  # Curriculum difficulty of the pose noise and physics ranges.
+  difficulty: 1.0
+
+  # Nominal successes tested, and the success rate below which a candidate is dropped early.
+  max_candidates: 200
+  min_progress_rate: 0.5
+
+  # The best few are compared again on trials of their own.
+  finalists: 5
+  finalist_trials: 200
+
+  # Shaking after the lift: one sinusoid along a random direction and one about a random axis.
+  disturbance:
+    enabled: true
+    trials: 20
+    duration_s: 3.0
+    settle_s: 0.5
+    translation_amplitude_m: [0.01, 0.03]
+    rotation_amplitude_deg: [5, 15]
+    frequency_hz: [0.5, 2.0]
+    max_resamples: 5
+    min_success_rate: 0.90
+    min_valid_fraction: 0.5
+
+release_start_generation:
+  num_rows: 50000
+  num_envs: 2048
+
+  # Perturbed destinations tried per grasp, and batches of num_envs attempts before giving up.
+  goal_attempts: 3
+  max_waves: 200
+
+seed: 42

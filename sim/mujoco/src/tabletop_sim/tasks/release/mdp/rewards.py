@@ -109,6 +109,6 @@ def robot_collision(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> to
 def support_disturb(
   env: ManagerBasedRlEnv, command_name: str, support_names: tuple[str, ...], pos_scale: float, rot_scale: float
 ) -> torch.Tensor:
-  """In [0, 1): mean over relative objects of tanh(pos_scale * d + rot_scale * angle)."""
+  """In [0, 1): mean over reference objects of tanh(pos_scale * d + rot_scale * angle)."""
   d, angle = task_state.support_displacement(env, command_name, support_names)
   return torch.tanh(pos_scale * d + rot_scale * angle).mean(dim=-1)

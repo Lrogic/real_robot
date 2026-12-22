@@ -1,7 +1,7 @@
 """Check a scene config: print a model summary, then either run the task env
 with a zero / random agent, or open the plain MuJoCo viewer on the reset state.
 
-  python scripts/view_scene.py [--skill grasp|release] [--scene JSON] [--task JSON] [--agent zero|random]
+  python scripts/view_scene.py [--skill grasp|release] [--scene YAML] [--task YAML] [--agent zero|random]
                                [--viewer auto|native|viser] [--static [--show-collision]] [--no-viewer]
 
 --show-collision (with --static) draws what collides instead of what is seen: every geom with a
@@ -46,8 +46,8 @@ def main() -> None:
     description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
   )
   parser.add_argument("--skill", choices=("grasp", "release"), default="grasp")
-  parser.add_argument("--scene", default=None, help="scene JSON (default: the skill's)")
-  parser.add_argument("--task", default=None, help="task JSON (default: the skill's)")
+  parser.add_argument("--scene", default=None, help="scene file (default: the skill's)")
+  parser.add_argument("--task", default=None, help="task file (default: the skill's)")
   parser.add_argument("--action-space", choices=ACTION_SPACES, default=None)
   parser.add_argument("--agent", choices=("zero", "random"), default="zero")
   parser.add_argument("--num-envs", type=int, default=1)

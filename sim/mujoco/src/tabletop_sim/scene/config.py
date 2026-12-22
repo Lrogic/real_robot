@@ -1,29 +1,34 @@
-"""Scene and task configuration files (JSON) and their validation.
+"""Scene and grasp task configuration files (YAML; older JSON files still load) and their
+validation.
 
-Scene JSON layout::
+The scene is the single source of truth for the physical setup, and the same file serves
+grasp planning, grasp training, release start generation and release training::
 
-  {
-    "scene_name": str,
-    "robot": {"embodiment": str, "action_space": str, "base_pose": [x,y,z,qw,qx,qy,qz]},
-    "camera": {"render_eye": [x,y,z], "render_target": [x,y,z]},     # optional
-    "ground_altitude": float | null,                                  # optional
-    "support_surface": {"object": str} | {"height": float},          # optional
-    "manipulated_object": str,
-    "objects": [ObjectConfig, ...]
-  }
+  scene_name: str
+  robot: {embodiment: str, action_space: str, base_pose: [x, y, z, qw, qx, qy, qz]}
+  camera: {render_eye: [x, y, z], render_target: [x, y, z]}      # optional
+  ground_altitude: float | null                                   # optional
+  support_surface: {object: str} | {height: float}               # optional
+  manipulated_object: str
+  reference_object: str           # optional: an object or an object group; goals are relative to it
+  object_groups: [ObjectGroupConfig, ...]   # optional: objects that share one frame and move together
+  objects: [ObjectConfig, ...]
 
-Poses are ``[x, y, z, qw, qx, qy, qz]`` in the world frame. Each object's
-``initial_poses`` lists candidate reset poses; one is sampled uniformly per
-environment at every reset (a single entry gives a fixed reset).
+Poses are ``[x, y, z, qw, qx, qy, qz]`` in the world frame, units m. An object's nominal pose
+is its first ``initial_poses`` entry; ``pose_randomization`` moves it around that at every
+reset. An object with several ``initial_poses`` instead starts at one drawn uniformly.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
+
+import yaml
 
 Pose = tuple[float, float, float, float, float, float, float]
 Primitive = Literal["box", "sphere", "cylinder", "capsule", "mesh"]
@@ -36,6 +41,9 @@ ACTION_SPACES = (
   "delta_joint_delta_gripper",
 )
 RESERVED_ENTITY_NAMES = ("robot", "ground", "terrain")
+SYMMETRIES = ("none", "box", "spin_z")
+"""Object symmetries, about the object's own axes: ``box`` the 180 deg turns about x, y and z,
+``spin_z`` any turn about z."""
 
 
 class ConfigError(ValueError):
@@ -56,6 +64,12 @@ def _vec(where: str, value: Any, n: int) -> tuple[float, ...]:
   if not all(math.isfinite(v) for v in out):
     raise ConfigError(f"{where}: values must be finite, got {value!r}")
   return out
+
+
+def _number(where: str, value: Any) -> float:
+  if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    raise ConfigError(f"{where} must be a finite number, got {value!r}")
+  return float(value)
 
 
 def _pose(where: str, value: Any) -> Pose:
@@ -121,6 +135,40 @@ def _resolve_collision_mesh_dir(where: str, directory: Path) -> tuple[Path, ...]
 
 
 @dataclass(frozen=True)
+class PoseRandomizationConfig:
+  """How a nominal pose is randomized at every reset. The defaults leave it fixed."""
+
+  xy_radius: float = 0.0
+  """Radius (m) of the disk about the nominal xy; positions are uniform over its area."""
+  yaw_range_deg: float = 0.0
+  """Yaw ~ U[-range, range] (deg) about the world z axis, applied on top of the nominal
+  orientation (left-multiplied)."""
+
+  @property
+  def enabled(self) -> bool:
+    return self.xy_radius > 0 or self.yaw_range_deg > 0
+
+  @classmethod
+  def from_dict(cls, data: Any, where: str) -> PoseRandomizationConfig:
+    if not isinstance(data, dict):
+      raise ConfigError(f"{where} must be a mapping")
+    _check_keys(where, data, cls)
+    kwargs = {k: _number(f"{where}.{k}", v) for k, v in data.items()}
+    for k, v in kwargs.items():
+      if v < 0:
+        raise ConfigError(f"{where}.{k} must be nonnegative, got {v}")
+    if kwargs.get("yaw_range_deg", 0.0) > 180:
+      raise ConfigError(f"{where}.yaw_range_deg must be at most 180, got {kwargs['yaw_range_deg']}")
+    return cls(**kwargs)
+
+
+def _symmetry(where: str, value: Any) -> str:
+  if value not in SYMMETRIES:
+    raise ConfigError(f"{where}.symmetry must be one of {SYMMETRIES}, got {value!r}")
+  return value
+
+
+@dataclass(frozen=True)
 class ObjectConfig:
   """One scene object.
 
@@ -158,6 +206,14 @@ class ObjectConfig:
   color: tuple[float, float, float, float] = (0.6, 0.6, 0.6, 1.0)
   solref: tuple[float, float] | None = None
   solimp: tuple[float, float, float, float, float] | None = None
+  symmetry: str = "none"
+  """One of ``SYMMETRIES``, in the object's local frame. It selects equivalent orientations for
+  grasp targets and goals; it never changes the simulated state."""
+  pose_randomization: PoseRandomizationConfig = field(default_factory=PoseRandomizationConfig)
+
+  @property
+  def nominal_pose(self) -> Pose:
+    return self.initial_poses[0]
 
   @property
   def num_collision_geoms(self) -> int:
@@ -281,6 +337,11 @@ class ObjectConfig:
       else _vec(f"{where}.friction", friction_raw, 3)
     )
     mass = data.get("mass")
+    randomization = PoseRandomizationConfig.from_dict(
+      data.get("pose_randomization", {}), f"{where}.pose_randomization"
+    )
+    if randomization.enabled and len(initial_poses) > 1:
+      raise ConfigError(f"{where}: pose_randomization needs exactly one entry in initial_poses")
     solref = solimp = None
     if data.get("solref") is not None:
       solref = _vec(f"{where}.solref", data["solref"], 2)
@@ -310,7 +371,59 @@ class ObjectConfig:
       color=_vec(f"{where}.color", data.get("color", cls.color), 4),  # type: ignore[arg-type]
       solref=solref,  # type: ignore[arg-type]
       solimp=solimp,  # type: ignore[arg-type]
+      symmetry=_symmetry(where, data.get("symmetry", "none")),
+      pose_randomization=randomization,
     )
+
+
+@dataclass(frozen=True)
+class ObjectGroupConfig:
+  """Objects with fixed relative poses that share one frame and are randomized together (for
+  example the two supports of a bridge)."""
+
+  name: str
+  members: tuple[str, ...]
+  frame_pose: Pose
+  """Nominal world pose of the shared frame. The members keep the pose they have in it
+  nominally (from their ``initial_poses``); yaw randomization turns the group about its origin."""
+  symmetry: str = "none"
+  """Of the whole group, in the shared frame."""
+  pose_randomization: PoseRandomizationConfig = field(default_factory=PoseRandomizationConfig)
+
+  @classmethod
+  def from_dict(cls, data: Any) -> ObjectGroupConfig:
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"]:
+      raise ConfigError("scene.object_groups: every entry needs a non-empty 'name'")
+    where = f"object_groups[{data['name']!r}]"
+    _check_keys(where, data, cls)
+    members = data.get("members")
+    if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+      raise ConfigError(f"{where}.members must be a non-empty list of object names")
+    if len(set(members)) != len(members):
+      raise ConfigError(f"{where}.members has duplicates: {members}")
+    if "frame_pose" not in data:
+      raise ConfigError(f"{where}.frame_pose is required")
+    return cls(
+      name=data["name"],
+      members=tuple(members),
+      frame_pose=_pose(f"{where}.frame_pose", data["frame_pose"]),
+      symmetry=_symmetry(where, data.get("symmetry", "none")),
+      pose_randomization=PoseRandomizationConfig.from_dict(
+        data.get("pose_randomization", {}), f"{where}.pose_randomization"
+      ),
+    )
+
+
+@dataclass(frozen=True)
+class PlacementUnit:
+  """What is placed as one rigid piece at a reset: a single object, or an object group."""
+
+  name: str
+  members: tuple[str, ...]
+  nominal_pose: Pose
+  """World pose of the unit's frame: the object's own frame, or the group's shared one."""
+  symmetry: str
+  pose_randomization: PoseRandomizationConfig
 
 
 @dataclass(frozen=True)
@@ -364,10 +477,78 @@ class SceneConfig:
   camera: CameraConfig = field(default_factory=CameraConfig)
   ground_altitude: float | None = None
   support_surface: SupportSurfaceConfig | None = None
+  reference_object: str | None = None
+  """Object or object group the transport and release goals are relative to."""
+  object_groups: tuple[ObjectGroupConfig, ...] = ()
 
   @property
   def manipulated(self) -> ObjectConfig:
-    return next(o for o in self.objects if o.name == self.manipulated_object)
+    return self.object(self.manipulated_object)
+
+  def object(self, name: str) -> ObjectConfig:
+    return next(o for o in self.objects if o.name == name)
+
+  @property
+  def placement_units(self) -> tuple[PlacementUnit, ...]:
+    """The groups, then every object outside a group, each in config order."""
+    grouped = {m for g in self.object_groups for m in g.members}
+    groups = tuple(
+      PlacementUnit(g.name, g.members, g.frame_pose, g.symmetry, g.pose_randomization)
+      for g in self.object_groups
+    )
+    return groups + tuple(
+      PlacementUnit(o.name, (o.name,), o.nominal_pose, o.symmetry, o.pose_randomization)
+      for o in self.objects
+      if o.name not in grouped
+    )
+
+  @property
+  def reference(self) -> PlacementUnit | None:
+    if self.reference_object is None:
+      return None
+    return next(u for u in self.placement_units if u.name == self.reference_object)
+
+  def _check_reference(self) -> None:
+    names = [o.name for o in self.objects]
+    support = self.support_surface.object if self.support_surface else None
+    fixed = {self.manipulated_object: "the manipulated object", support: "the support surface"}
+    seen: dict[str, str] = {}
+    for g in self.object_groups:
+      where = f"object_groups[{g.name!r}]"
+      if g.name in names or g.name in RESERVED_ENTITY_NAMES:
+        raise ConfigError(f"{where}: name is already used by an object or reserved")
+      for m in g.members:
+        if m not in names:
+          raise ConfigError(f"{where}.members: no object {m!r} (have {names})")
+        if m in fixed:
+          raise ConfigError(f"{where}.members: {m!r} is {fixed[m]}")
+        if m in seen:
+          raise ConfigError(f"{where}.members: {m!r} is already in group {seen[m]!r}")
+        seen[m] = g.name
+        o = self.object(m)
+        if len(o.initial_poses) != 1 or o.pose_randomization.enabled:
+          raise ConfigError(
+            f"{where}.members: {m!r} needs exactly one initial pose and no pose_randomization of "
+            "its own (the group is randomized as one piece)"
+          )
+    group_names = [g.name for g in self.object_groups]
+    if len(set(group_names)) != len(group_names):
+      raise ConfigError(f"scene.object_groups: names must be unique, got {group_names}")
+    if support is not None and self.object(support).pose_randomization.enabled:
+      raise ConfigError(f"objects[{support!r}]: the support surface cannot have pose_randomization")
+    ref = self.reference_object
+    if ref is None:
+      return
+    if ref in fixed:
+      raise ConfigError(f"scene.reference_object: {ref!r} is {fixed[ref]}")
+    if ref in seen:
+      raise ConfigError(f"scene.reference_object: {ref!r} is in group {seen[ref]!r}; use the group")
+    if ref not in names and ref not in group_names:
+      raise ConfigError(
+        f"scene.reference_object {ref!r} is not in objects {names} or object_groups {group_names}"
+      )
+    if ref in names and len(self.object(ref).initial_poses) != 1:
+      raise ConfigError(f"scene.reference_object: {ref!r} needs exactly one initial pose")
 
   def support_height(self) -> float:
     """z of the support plane relative to each env origin."""
@@ -399,6 +580,12 @@ class SceneConfig:
       raise ConfigError(f"scene: manipulated_object {manipulated!r} must be dynamic")
     ground = data.get("ground_altitude")
     support = data.get("support_surface")
+    groups = data.get("object_groups") or []
+    if not isinstance(groups, list):
+      raise ConfigError("scene.object_groups must be a list")
+    reference = data.get("reference_object")
+    if reference is not None and not isinstance(reference, str):
+      raise ConfigError(f"scene.reference_object must be a name or null, got {reference!r}")
     scene = cls(
       scene_name=str(data.get("scene_name", "scene")),
       robot=RobotConfig.from_dict(data.get("robot", {})),
@@ -407,9 +594,12 @@ class SceneConfig:
       camera=CameraConfig.from_dict(data.get("camera", {})),
       ground_altitude=None if ground is None else float(ground),
       support_surface=None if support is None else SupportSurfaceConfig.from_dict(support),
+      reference_object=reference,
+      object_groups=tuple(ObjectGroupConfig.from_dict(g) for g in groups),
     )
     if scene.support_surface is not None:
       scene.support_height()  # validates the selected object
+    scene._check_reference()
     return scene
 
 
@@ -599,6 +789,23 @@ class FrictionRandomizationConfig:
 
 Axes3 = tuple[float, float, float]
 
+_MOVED_DR = {
+  "object_reset_radius": "pose_randomization.xy_radius",
+  "object_reset_yaw_range_deg": "pose_randomization.yaw_range_deg",
+}
+_MOVED_COMPAT = {"symmetry": "symmetry", "canonical_quat": "initial_poses[0]"}
+"""Task keys that became fields of the scene's manipulated object. Old files that still have
+them load through :func:`load_grasp_configs`."""
+
+
+def _moved_to_scene(where: str, data: dict[str, Any], moved: dict[str, str]) -> None:
+  for name, new in moved.items():
+    if name in data:
+      raise ConfigError(
+        f"{where}.{name} is now the scene's manipulated object's {new}. An older scene and task "
+        "file load together with load_grasp_configs(scene, task)"
+      )
+
 
 @dataclass(frozen=True)
 class PoseNoiseSourceConfig:
@@ -738,12 +945,6 @@ class JointFrictionConfig:
 
 @dataclass(frozen=True)
 class DomainRandomizationConfig:
-  object_reset_radius: float = 0.05
-  """Radius (m) of the disk around each object's default position in which the
-  manipulated object is placed uniformly at every reset."""
-  object_reset_yaw_range_deg: float = 20.0
-  """Half-width (deg) of the uniform yaw range about the world z-axis applied to
-  the manipulated object at every reset: yaw ~ U[-r, r]."""
   stiffness_damping_enabled: bool = False
   """Scale the embodiment's actuator kp and its damping (joint damping or
   actuator kv, see ``StiffnessDampingTargets``) at every reset."""
@@ -785,28 +986,16 @@ class DomainRandomizationConfig:
         raise ConfigError(
           f"{where}.{name} must be finite with 0 < lower <= upper, got [{lower}, {upper}]"
         )
-    if not (math.isfinite(self.object_reset_radius) and self.object_reset_radius >= 0):
-      raise ConfigError(
-        "domain_randomization.object_reset_radius must be finite and nonnegative, "
-        f"got {self.object_reset_radius}"
-      )
-    yaw_range = self.object_reset_yaw_range_deg
-    if not (math.isfinite(yaw_range) and yaw_range >= 0):
-      raise ConfigError(
-        "domain_randomization.object_reset_yaw_range_deg must be finite and nonnegative, "
-        f"got {self.object_reset_yaw_range_deg}"
-      )
 
   @classmethod
   def from_dict(cls, data: Any) -> DomainRandomizationConfig:
     where = "task.domain_randomization"
     if not isinstance(data, dict):
       raise ConfigError(f"{where} must be an object")
+    _moved_to_scene(where, data, _MOVED_DR)
     _check_keys(where, data, cls)
     kwargs: dict[str, Any] = {}
     for name in (
-      "object_reset_radius",
-      "object_reset_yaw_range_deg",
       "object_pose_delay_s",
       "action_hold_probability",
     ):
@@ -901,9 +1090,6 @@ class CurriculumConfig:
     return cls(**kwargs)
 
 
-GRASP_SYMMETRIES = ("none", "box", "spin_z")
-
-
 def _unit_quat(where: str, value: Any) -> tuple[float, float, float, float]:
   """A unit quaternion (w, x, y, z), normalized and with w >= 0."""
   q = _vec(where, value, 4)
@@ -920,11 +1106,12 @@ _COMPAT_RENAMED = {"position_scale": "fine_position_scale", "rotation_scale": "f
 
 @dataclass(frozen=True)
 class GraspCompatibilityConfig:
-  """Optional dense reward for a desired TCP pose relative to the manipulated object.
+  """Optional dense reward for a desired TCP pose relative to the manipulated object
+  (grasp-conditioned training). Enabled, it replaces the ``reach`` reward.
 
-  The object's orientation is first replaced by its symmetric copy closest to
-  ``canonical_quat`` (``closest_symmetric_quat``), so e.g. a cup's random spin about its own
-  z does not move the target around it. Then, in the robot base frame,
+  The object's orientation is first replaced by its symmetric copy (the scene's ``symmetry``)
+  closest to its nominal orientation (``closest_symmetric_quat``), so e.g. a cup's random spin
+  about its own z does not move the target around it. Then, in the robot base frame,
   ``p_rel = R^T (p_tcp - p_obj)`` and ``q_rel = R^-1 q_tcp``, and
 
     e_p = |p_rel - s * target_position|   (s: the env's object size variant scale)
@@ -933,19 +1120,22 @@ class GraspCompatibilityConfig:
     r_rot = f (1 - tanh(fine_rotation_scale * e_R)) + (1 - f) (1 - tanh(coarse_rotation_scale * e_R))
     r = position_weight * r_pos + rotation_weight * r_rot + joint_weight * r_pos * r_rot
 
-  with f = ``fine_fraction`` (1: the fine scales only), added every step, ungated, with weight ``weight / reward_normalization``. Disabled (the
-  default) leaves the rewards and metrics exactly as without it."""
+  with f = ``fine_fraction`` (1: the fine scales only), added every step, ungated, with weight
+  ``weight / reward_normalization``.
+
+  The target is either given here (``target_position`` and ``target_quaternion``) or read from
+  a grasp discovery result (``target_file``), never both. Loading accepts an enabled block with
+  no target, so that discovery can read the task before a target exists; :meth:`resolve_target`,
+  which the training env calls, does not."""
 
   enabled: bool = False
   weight: float = 0.5
-  symmetry: str = "none"
-  """``none``, ``box`` or ``spin_z`` (any turn about the object's own z)."""
-  canonical_quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
-  """Reference object orientation in the robot base frame: the nominal reset orientation."""
-  target_position: tuple[float, float, float] = (0.0, 0.0, 0.0)
-  """Desired TCP position (m) in the symmetry-corrected object frame, at size scale 1."""
-  target_quaternion: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
-  """Desired TCP orientation (w, x, y, z) in the symmetry-corrected object frame."""
+  target_position: tuple[float, float, float] | None = None
+  """Desired TCP position (m) in the symmetry-adjusted object frame, at size scale 1."""
+  target_quaternion: tuple[float, float, float, float] | None = None
+  """Desired TCP orientation (w, x, y, z) in the symmetry-adjusted object frame."""
+  target_file: Path | None = None
+  """``best_grasp.yaml`` written by ``scripts/discover_grasps.py``, relative to the task file."""
   fine_position_scale: float = 30.0
   """k_p, per metre."""
   fine_rotation_scale: float = 1.5
@@ -964,8 +1154,6 @@ class GraspCompatibilityConfig:
     where = "task.grasp_compatibility"
     if not isinstance(self.enabled, bool):
       raise ConfigError(f"{where}.enabled must be a bool, got {self.enabled!r}")
-    if self.symmetry not in GRASP_SYMMETRIES:
-      raise ConfigError(f"{where}.symmetry must be one of {GRASP_SYMMETRIES}, got {self.symmetry!r}")
     for name in (
       "weight", "fine_position_scale", "fine_rotation_scale", "position_weight", "rotation_weight", "joint_weight",
       "fine_fraction", "coarse_position_scale", "coarse_rotation_scale",
@@ -975,9 +1163,48 @@ class GraspCompatibilityConfig:
         raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
     if self.fine_fraction > 1:
       raise ConfigError(f"{where}.fine_fraction must be in [0, 1], got {self.fine_fraction}")
+    if (self.target_position is None) != (self.target_quaternion is None):
+      raise ConfigError(f"{where}: target_position and target_quaternion must be given together")
+    if self.target_file is not None and self.target_position is not None:
+      raise ConfigError(
+        f"{where}: give either target_position and target_quaternion or target_file, not both"
+      )
+
+  def resolve_target(self, object_name: str) -> GraspCompatibilityConfig:
+    """This block with an explicit target: read from ``target_file`` if that is the source.
+    Raises when enabled without a target. ``object_name`` is the scene's manipulated object,
+    which a target file must have been made for."""
+    if not self.enabled or self.target_position is not None:
+      return self
+    where = "task.grasp_compatibility"
+    if self.target_file is None:
+      raise ConfigError(
+        f"{where} is enabled without a target: give target_position and target_quaternion, or "
+        "target_file (written by scripts/discover_grasps.py), or set enabled to false"
+      )
+    if not self.target_file.is_file():
+      raise ConfigError(
+        f"{where}.target_file {self.target_file} does not exist; run scripts/discover_grasps.py"
+      )
+    data = read_config(self.target_file)
+    made_for = data.get("object")
+    if made_for != object_name:
+      raise ConfigError(
+        f"{where}.target_file {self.target_file} is a grasp of {made_for!r}, but the scene's "
+        f"manipulated object is {object_name!r}"
+      )
+    for key in ("target_position", "target_quaternion"):
+      if key not in data:
+        raise ConfigError(f"{self.target_file}: '{key}' is missing")
+    return replace(
+      self,
+      target_file=None,
+      target_position=_vec(f"{self.target_file}: target_position", data["target_position"], 3),  # type: ignore[arg-type]
+      target_quaternion=_unit_quat(f"{self.target_file}: target_quaternion", data["target_quaternion"]),
+    )
 
   @classmethod
-  def from_dict(cls, data: Any) -> GraspCompatibilityConfig:
+  def from_dict(cls, data: Any, base_dir: Path | None = None) -> GraspCompatibilityConfig:
     where = "task.grasp_compatibility"
     if not isinstance(data, dict):
       raise ConfigError(f"{where} must be an object")
@@ -987,19 +1214,24 @@ class GraspCompatibilityConfig:
         if new in data:
           raise ConfigError(f"{where} has both {old} and {new}")
         data[new] = data.pop(old)
+    _moved_to_scene(where, data, _MOVED_COMPAT)
     _check_keys(where, data, cls)
     kwargs: dict[str, Any] = {}
     for name, value in data.items():
-      if name in ("enabled", "symmetry"):
+      if name == "enabled":
         kwargs[name] = value
-      elif name in ("canonical_quat", "target_quaternion"):
+      elif name.startswith("target_") and value is None:
+        continue
+      elif name == "target_file":
+        if not isinstance(value, str) or not value:
+          raise ConfigError(f"{where}.target_file must be a path or null, got {value!r}")
+        kwargs[name] = ((base_dir or Path.cwd()) / value).resolve()
+      elif name == "target_quaternion":
         kwargs[name] = _unit_quat(f"{where}.{name}", value)
       elif name == "target_position":
         kwargs[name] = _vec(f"{where}.{name}", value, 3)
       else:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-          raise ConfigError(f"{where}.{name} must be a number, got {value!r}")
-        kwargs[name] = float(value)
+        kwargs[name] = _number(f"{where}.{name}", value)
     return cls(**kwargs)
 
 
@@ -1022,6 +1254,8 @@ class TaskConfig:
   """Object-to-target distance (m) within which the object counts as lifted."""
   reach_scale: float = 5.0
   w_reach: float = 0.5
+  """Weight of ``reach``, which pulls the TCP to the object. Only used without
+  ``grasp_compatibility``: an enabled compatibility reward replaces it."""
   w_grasp: float = 1.0
   target_lift_height: float = 0.03
   lift_target_scale: float = 30.0
@@ -1119,7 +1353,8 @@ class TaskConfig:
     check_smoothness_curriculum(self.w_joint_vel, self.w_action_rate, self.curriculum)
 
   @classmethod
-  def from_dict(cls, data: dict[str, Any]) -> TaskConfig:
+  def from_dict(cls, data: dict[str, Any], base_dir: Path | None = None) -> TaskConfig:
+    """``base_dir``: what a relative ``target_file`` resolves against (default: the cwd)."""
     _check_keys("task", data, cls)
     kwargs: dict[str, Any] = {}
     for f in fields(cls):
@@ -1143,7 +1378,7 @@ class TaskConfig:
       elif f.name == "curriculum":
         kwargs[f.name] = CurriculumConfig.from_dict(value)
       elif f.name == "grasp_compatibility":
-        kwargs[f.name] = GraspCompatibilityConfig.from_dict(value)
+        kwargs[f.name] = GraspCompatibilityConfig.from_dict(value, base_dir)
       elif f.type in ("bool",):
         kwargs[f.name] = bool(value)
       else:
@@ -1157,18 +1392,99 @@ class TaskConfig:
     return cfg
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-  with open(path, encoding="utf-8") as f:
-    data = json.load(f)
+class _Loader(yaml.SafeLoader):
+  """Safe YAML that rejects repeated keys and reads ``1e-3`` as a number (YAML 1.1 needs
+  ``1.0e-3``, and silently gives a string otherwise)."""
+
+  def construct_mapping(self, node, deep=False):
+    keys = [k.value for k, _ in node.value if isinstance(k, yaml.ScalarNode)]
+    repeated = sorted({k for k in keys if keys.count(k) > 1})
+    if repeated:
+      raise ConfigError(f"repeated keys {repeated}, line {node.start_mark.line + 1}")
+    return super().construct_mapping(node, deep)
+
+
+_Loader.add_implicit_resolver(
+  "tag:yaml.org,2002:float", re.compile(r"^[-+]?[0-9]+(\.[0-9]*)?[eE][-+]?[0-9]+$"), list("-+0123456789")
+)
+
+
+def read_config(path: str | Path) -> dict[str, Any]:
+  """The mapping in a YAML or (by its ``.json`` suffix) JSON file."""
+  path = Path(path)
+  text = path.read_text(encoding="utf-8")
+  try:
+    data = json.loads(text) if path.suffix.lower() == ".json" else yaml.load(text, Loader=_Loader)
+  except (yaml.YAMLError, json.JSONDecodeError, ConfigError) as error:
+    raise ConfigError(f"{path}: {error}") from error
   if not isinstance(data, dict):
-    raise ConfigError(f"{path}: top level must be a JSON object")
+    raise ConfigError(f"{path}: the top level must be a mapping")
   return data
 
 
 def load_scene_config(path: str | Path) -> SceneConfig:
   path = Path(path).resolve()
-  return SceneConfig.from_dict(_read_json(path), base_dir=path.parent)
+  return SceneConfig.from_dict(read_config(path), base_dir=path.parent)
 
 
 def load_task_config(path: str | Path) -> TaskConfig:
-  return TaskConfig.from_dict(_read_json(Path(path)))
+  path = Path(path).resolve()
+  return TaskConfig.from_dict(read_config(path), base_dir=path.parent)
+
+
+def upgrade_grasp_dicts(scene: dict[str, Any], task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+  """The scene and task data of a run from before the reset placement and the object symmetry
+  moved into the scene, in today's layout. Data already in it comes back equal. The inputs are
+  not modified."""
+  dr = dict(task.get("domain_randomization", {}))
+  compat = dict(task.get("grasp_compatibility", {}))
+  legacy = [k for k in _MOVED_DR if k in dr] + [k for k in _MOVED_COMPAT if k in compat]
+  if not legacy:
+    return scene, task
+  name = scene.get("manipulated_object", scene["objects"][0]["name"])
+  objects = [dict(o) for o in scene["objects"]]
+  obj = next(o for o in objects if o["name"] == name)
+  if "symmetry" in obj or "pose_randomization" in obj:
+    raise ConfigError(
+      f"the task still has {legacy}, but the scene already gives {name!r} a symmetry or "
+      "pose_randomization; remove them from the task"
+    )
+  # Before the move, files that left these out got a 0.05 m, 20 deg reset.
+  radius, yaw = dr.pop("object_reset_radius", 0.05), dr.pop("object_reset_yaw_range_deg", 20.0)
+  obj["pose_randomization"] = {"xy_radius": radius, "yaw_range_deg": yaw}
+  symmetry, canonical = compat.pop("symmetry", "none"), compat.pop("canonical_quat", None)
+  obj["symmetry"] = symmetry
+  if compat.get("enabled", False) and canonical is not None:
+    nominal = _unit_quat("initial_poses[0]", list(obj["initial_poses"][0][3:]))
+    given = _unit_quat("task.grasp_compatibility.canonical_quat", canonical)
+    if abs(sum(a * b for a, b in zip(nominal, given))) < 1 - 1e-6:
+      raise ConfigError(
+        f"task.grasp_compatibility.canonical_quat {canonical} is not {name!r}'s nominal "
+        f"orientation {list(nominal)}, which is what the scene now provides"
+      )
+  task = {**task, "domain_randomization": dr}
+  if compat:
+    if not compat.get("enabled", False):  # an unused target was written out as zeros
+      compat.pop("target_position", None), compat.pop("target_quaternion", None)
+    task["grasp_compatibility"] = compat
+  return {**scene, "objects": objects}, task
+
+
+def grasp_configs_from_dicts(
+  scene: dict[str, Any], task: dict[str, Any], scene_dir: str | Path, task_dir: str | Path | None = None
+) -> tuple[SceneConfig, TaskConfig]:
+  """A scene and a grasp task that go together, also in an older run's layout (see
+  :func:`upgrade_grasp_dicts`). Relative paths resolve against the two folders."""
+  scene, task = upgrade_grasp_dicts(scene, task)
+  return (
+    SceneConfig.from_dict(scene, base_dir=Path(scene_dir)),
+    TaskConfig.from_dict(task, base_dir=None if task_dir is None else Path(task_dir)),
+  )
+
+
+def load_grasp_configs(scene_path: str | Path, task_path: str | Path) -> tuple[SceneConfig, TaskConfig]:
+  """:func:`grasp_configs_from_dicts` of two files."""
+  scene_path, task_path = Path(scene_path).resolve(), Path(task_path).resolve()
+  return grasp_configs_from_dicts(
+    read_config(scene_path), read_config(task_path), scene_path.parent, task_path.parent
+  )

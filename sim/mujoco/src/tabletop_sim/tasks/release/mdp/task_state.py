@@ -1,7 +1,7 @@
 """Stateless release checks shared by rewards, terminations and metrics (the
 counterpart of grasp's ``task_state``): placement error to the closest
 symmetric goal, finger clearance, gripper opening, stillness, and how far the
-relative objects moved."""
+reference objects moved."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from tabletop_sim.tasks.common.mdp import task_state as common_state
-from tabletop_sim.tasks.release.mdp import placement
+from tabletop_sim.tasks.common.mdp import symmetry
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -31,7 +31,7 @@ def placement_error(
   pos, quat = common_state.object_pose_w(env, object_cfg)
   g = goal(env, command_name)
   d_pos = torch.linalg.norm(pos - g.goal_pos, dim=-1)
-  d_rot = placement.symmetric_rotation_distance(g.goal_quat, quat, g.cfg.symmetry)
+  d_rot = symmetry.symmetric_rotation_distance(g.goal_quat, quat, g.cfg.symmetry)
   return d_pos, d_rot
 
 
@@ -70,8 +70,8 @@ def stillness(
 def support_displacement(
   env: ManagerBasedRlEnv, command_name: str, support_names: tuple[str, ...]
 ) -> tuple[torch.Tensor, torch.Tensor]:
-  """Per env and relative object ``(N, S)``: (distance m, rotation rad) from its reset pose."""
+  """Per env and reference object ``(N, S)``: (distance m, rotation rad) from its reset pose."""
   g = goal(env, command_name)
   pos = torch.stack([env.scene[n].data.root_link_pos_w for n in support_names], dim=1)
   quat = torch.stack([env.scene[n].data.root_link_quat_w for n in support_names], dim=1)
-  return torch.linalg.norm(pos - g.support_pos0, dim=-1), placement.rotation_angle(quat, g.support_quat0)
+  return torch.linalg.norm(pos - g.support_pos0, dim=-1), symmetry.rotation_angle(quat, g.support_quat0)

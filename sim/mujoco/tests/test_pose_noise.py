@@ -18,6 +18,7 @@ from mjlab.utils.lab_api.math import (
   quat_inv,
   quat_mul,
 )
+from tabletop_sim.scene import read_config
 from tabletop_sim.scene import ConfigError, ObjectPoseNoiseConfig, load_scene_config, load_task_config
 from tabletop_sim.tasks.common import mdp as common_mdp
 from tabletop_sim.tasks.common.env_cfg import PERCEPTION_NAME
@@ -81,7 +82,7 @@ def _noise_block(bias=True, step=True, **overrides) -> dict:
 
 
 def _task(tmp_path: Path, base: Path = CURRICULUM_TASK, **noise) -> Path:
-  data = json.loads(base.read_text())
+  data = read_config(base)
   data["domain_randomization"]["object_pose_noise"] = _noise_block(**noise)
   # No promotions of its own; tests set the stage directly.
   data["curriculum"]["min_completed_episodes"] = 10**9
@@ -91,7 +92,7 @@ def _task(tmp_path: Path, base: Path = CURRICULUM_TASK, **noise) -> Path:
 def _cube_scene(tmp_path: Path, yaw_deg: float = 0.0) -> Path:
   """The default cube scene, with the robot base optionally yawed (and tilted
   slightly) so world and base axes differ."""
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   if yaw_deg:
     q = quat_from_euler_xyz(
       torch.tensor([math.radians(4.0)]), torch.tensor([0.0]), torch.tensor([math.radians(yaw_deg)])
@@ -101,7 +102,7 @@ def _cube_scene(tmp_path: Path, yaw_deg: float = 0.0) -> Path:
 
 
 def _jenga_scene(tmp_path: Path) -> Path:
-  data = json.loads(JENGA_SCENE.read_text())
+  data = read_config(JENGA_SCENE)
   for obj in data["objects"]:
     for key in ("asset_path", "texture_path"):
       if key in obj:

@@ -1,0 +1,61 @@
+#!/bin/bash
+# Generate the release start states of a task on a Sockeye GPU (docs/grasp_planning.md).
+#
+#   conda activate wxai_planning
+#   CHECKPOINT=logs/rsl_rl/<experiment>/<run>/model_N.pt \
+#       sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/generate_release_starts.sh
+#
+# Defaults to the tape. The dataset goes to the release task's start.dataset. A job that ran out
+# of time continues where it stopped when it is submitted again.
+
+#SBATCH --job-name=release_starts
+#SBATCH --account=st-sdutta10-1-gpu
+#SBATCH --partition=gpu
+#SBATCH --constraint=gpu_mem_32
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=6
+#SBATCH --gpus=1
+#SBATCH --mem=48G
+#SBATCH --time=08:00:00
+#SBATCH --mail-user=rogluka@gmail.com
+#SBATCH --mail-type=ALL
+# stdout and stderr, next to this script (%u user, %x job name, %j job id).
+#SBATCH --output=/scratch/st-sdutta10-1/%u/real_robot/sbatch/%x-%j.out
+
+SCENE=${SCENE:-configs/scenes/tape/tabletop_tape_box_ruler_wxai.yaml}
+TASK=${TASK:-configs/release/tasks/tape/release_tape.yaml}
+NUM_ENVS=${NUM_ENVS:-}          # empty: the planning file's
+NUM_ROWS=${NUM_ROWS:-}
+if [ -z "$CHECKPOINT" ]; then
+    echo "set CHECKPOINT to the trained grasp policy (relative to sim/mujoco)" >&2
+    exit 1
+fi
+
+ALLOC=st-sdutta10-1
+REPO=/scratch/$ALLOC/$USER/real_robot
+
+if [ -z "$CONDA_EXE" ]; then
+    echo "conda not found: run 'conda activate wxai_planning' before sbatch" >&2
+    exit 1
+fi
+source "$(dirname "$(dirname "$CONDA_EXE")")/etc/profile.d/conda.sh"
+conda activate /arc/project/$ALLOC/$USER/conda_envs/wxai_planning || exit 1
+set -eo pipefail
+
+# Home is read-only on batch nodes, so every cache goes to scratch. cuRobo always uses ~/.cache.
+CACHE=/scratch/$ALLOC/$USER/cache
+export WARP_CACHE_PATH=$CACHE/warp XDG_CACHE_HOME=$CACHE/xdg MPLCONFIGDIR=$CACHE/matplotlib HOME=$CACHE/home
+export MUJOCO_GL=egl
+mkdir -p "$WARP_CACHE_PATH" "$XDG_CACHE_HOME" "$MPLCONFIGDIR" "$HOME"
+
+cd "$REPO/sim/mujoco"
+echo "job $SLURM_JOB_ID on $(hostname), started $(date)"
+echo "branch $(git branch --show-current), commit $(git rev-parse --short HEAD)"
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+
+python -u scripts/generate_release_starts.py \
+    --scene "$SCENE" --task "$TASK" --grasp-checkpoint "$CHECKPOINT" \
+    ${NUM_ENVS:+--num-envs "$NUM_ENVS"} ${NUM_ROWS:+--num-rows "$NUM_ROWS"}
+
+echo "finished $(date)"

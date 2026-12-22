@@ -23,7 +23,7 @@ every measurement of that error, what it turned out to be, and how to correct it
 - **Status (2026-11-26): applied and checked.** Both arms' `position_offset` is set, the camera
   calibrations are re-solved to match, and the table now reads -8.1 mm at every reach, with the
   camera agreeing with the fingertip on a block's top to 0.1 mm parked and within 1.7 mm in move
-  mode (section 9). The scene `tabletop_jenga_wxai_friction_grip_base8mm.json` puts the sim's
+  mode (section 9). The scene `tabletop_jenga_wxai_friction_grip_base8mm.yaml` puts the sim's
   table at the same -8.1 mm (section 7).
 
 ## Terms
@@ -350,8 +350,8 @@ Consequences once applied:
 - A standing block's centre reads about 30.7 mm (section 9), against 37.5 mm in a sim with the
   table at base z = 0, and 44.7 mm before the correction.
 - The policy sees absolute heights, so the sim has to match. The scene
-  `sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai_friction_grip_base8mm.json` is
-  `tabletop_jenga_wxai_friction_grip.json` with the robot's `base_pose` z at +0.0081: the base 8.1 mm
+  `sim/mujoco/configs/scenes/jenga/tabletop_jenga_wxai_friction_grip_base8mm.yaml` is
+  `tabletop_jenga_wxai_friction_grip.yaml` with the robot's `base_pose` z at +0.0081: the base 8.1 mm
   above the table, so in the base frame (all the policy's observations) the table is at -8.1 mm and
   a standing block's centre at 29.4 mm, as on the real arm. Resets, the lift goal and rewards are in
   world coordinates and unchanged; `jenga/config.py` reads the base pose from the scene, so a

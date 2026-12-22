@@ -11,7 +11,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from tabletop_sim.tasks.common.mdp import task_state as common_state
 from tabletop_sim.tasks.common.mdp.observations import relative_pose_b
-from tabletop_sim.tasks.release.mdp import placement
+from tabletop_sim.tasks.common.mdp.symmetry import closest_symmetric_quat
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -34,7 +34,7 @@ def obj_to_goal_pose(
 def support_poses(
   env: ManagerBasedRlEnv, support_names: tuple[str, ...], robot_name: str = "robot"
 ) -> torch.Tensor:
-  """Critic only: every relative object's pose in the base frame, concatenated."""
+  """Critic only: every reference object's pose in the base frame, concatenated."""
   out = []
   for name in support_names:
     data = env.scene[name].data
@@ -55,5 +55,5 @@ def perceived_obj_to_goal_pose(
 ) -> torch.Tensor:
   p = common_state.perception(env, perception_name)
   g: PerceivedGoal = env.command_manager.get_term(goal_perception_name)  # type: ignore[assignment]
-  goal_quat = placement.closest_symmetric_quat(g.quat_w, p.quat_w, symmetry)
+  goal_quat = closest_symmetric_quat(g.quat_w, p.quat_w, symmetry)
   return relative_pose_b(env, robot_name, p.pos_w, p.quat_w, g.pos_w, goal_quat)

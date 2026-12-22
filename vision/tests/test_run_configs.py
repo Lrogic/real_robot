@@ -60,9 +60,9 @@ class RunConfigsTests(unittest.TestCase):
 
     def _check_skill(self, out, cfg):
         self.assertEqual((out / "checkpoint" / cfg.checkpoint.name).read_bytes(), cfg.checkpoint.read_bytes())
-        self.assertEqual(json.loads((out / "task.json").read_text()), json.loads(cfg.task_path.read_text()))
-        for name in ("config.yaml", "scene.json"):
-            self.assertTrue((out / name).is_file(), name)
+        for kind, path in (("scene", cfg.scene_path), ("task", cfg.task_path)):
+            self.assertEqual((out / f"{kind}{path.suffix}").read_bytes(), path.read_bytes())
+        self.assertTrue((out / "config.yaml").is_file())
         if (cfg.checkpoint.parent / "params").is_dir():
             self.assertTrue((out / "checkpoint" / "params" / "env.yaml").is_file())
 

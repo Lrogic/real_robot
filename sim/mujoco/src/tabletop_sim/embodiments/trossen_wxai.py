@@ -4,7 +4,12 @@ from dataclasses import replace
 
 from tabletop_sim import ASSETS_DIR
 from tabletop_sim.embodiments.base import EmbodimentCfg, StiffnessDampingTargets
-from tabletop_sim.embodiments.menagerie_wxai import ARM_JOINTS, GRIPPER_JOINTS, MENAGERIE_WXAI
+from tabletop_sim.embodiments.menagerie_wxai import (
+  ARM_JOINTS,
+  GRIPPER_JOINTS,
+  JOINT_VELOCITY_LIMITS,
+  MENAGERIE_WXAI,
+)
 
 # Position actuators with kp and kv; the joints carry no damping.
 ACTUATORS = (*ARM_JOINTS, "left_gripper")
@@ -25,6 +30,7 @@ TROSSEN_WXAI_BASE = EmbodimentCfg(
     damping_source="actuator",
     damping_actuators=ACTUATORS,
   ),
+  joint_velocity_limits=JOINT_VELOCITY_LIMITS,
   integrator="implicitfast",
 )
 

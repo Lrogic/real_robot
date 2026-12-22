@@ -9,7 +9,7 @@ An object with symmetry "none" has only the identity: its tracked pose is used a
 A release goal has its own symmetry, from the release task's goal_symmetry: "box" uses the
 tracked object's symmetries (above); "spin_z" counts every turn about the goal's own z axis as
 the same goal (a tape roll about its axis), so the goal used is the one spun to the reference
-(spin_z_closest, the sim's placement.closest_symmetric_quat).
+(spin_z_closest, the sim's symmetry.closest_symmetric_quat).
 """
 
 from __future__ import annotations

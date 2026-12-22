@@ -6,35 +6,43 @@ A dataset is a ``.pt`` file (a dict of tensors, one row per start state) and a
 origin (world axes); quaternions are (w, x, y, z).
 
   robot_joint_pos, robot_joint_vel   (N, J)  every robot joint, ``joint_names`` order
+  robot_joint_pos_target             (N, J)  the last position command
   object_root_state                  (N, 13) pos, quat, lin vel, ang vel
-  support_root_state                 (N, S, 13) relative objects, ``support_names`` order
-  goal_pose                          (N, 7)  the clean goal (not symmetry-reduced)
-  anchor_pose                        (N, 7)
+  support_root_state                 (N, S, 13) reference objects, ``support_names`` order
+  goal_pose                          (N, 7)  the clean release goal (not symmetry-reduced)
+  reference_pose                     (N, 7)  the reference frame, symmetry-adjusted
+  transport_goal_pose                (N, 7)  the perturbed destination the transport was given
   variant_scale                      (N,)    size-variant factor of the manipulated object
+  physics_state.KEYS                         the physics multipliers it was simulated with
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from tabletop_sim.scene.config import ConfigError
-from tabletop_sim.scene.release_config import ReleaseTaskConfig, RelativePlacementConfig
+from tabletop_sim.scene.config import ConfigError, SceneConfig
+from tabletop_sim.scene.release_config import ReleaseTaskConfig
+from tabletop_sim.tasks.common.mdp import physics_state
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+"""1: the scripted generator's (no recorded physics; placed by an anchor)."""
 TENSOR_KEYS = (
   "robot_joint_pos",
   "robot_joint_vel",
+  "robot_joint_pos_target",
   "object_root_state",
   "support_root_state",
   "goal_pose",
-  "anchor_pose",
+  "reference_pose",
+  "transport_goal_pose",
   "variant_scale",
+  *physics_state.KEYS,
 )
 
 
@@ -42,25 +50,57 @@ def meta_path(dataset: Path) -> Path:
   return dataset.with_suffix(".meta.json")
 
 
-def placement_params(rp: RelativePlacementConfig) -> dict[str, Any]:
-  """JSON form of the placement a dataset was generated for."""
+def _scene_params(scene: SceneConfig) -> dict[str, Any]:
+  """Everything about the scene that shapes a start state (not its colours or cameras)."""
+  objects = []
+  for o in scene.objects:
+    d = asdict(o)
+    for name in ("color", "texture_path", "asset_path", "collision_asset_path"):
+      d.pop(name)
+    # Files by name, so that a dataset can move between checkouts.
+    d["collision_asset_paths"] = [f"{p.parent.name}/{p.name}" for p in o.collision_asset_paths]
+    objects.append(d)
   return {
-    "objects": {name: list(pose) for name, pose in rp.objects},
-    "goal_pose": list(rp.goal_pose),
-    "goal_symmetry": rp.goal_symmetry,
-    "anchor_center": list(rp.anchor_center),
-    "anchor_radius": rp.anchor_radius,
-    "anchor_yaw_deg": rp.anchor_yaw_deg,
-    "anchor_yaw_range_deg": rp.anchor_yaw_range_deg,
+    "scene_name": scene.scene_name,
+    "robot": asdict(scene.robot),
+    "manipulated_object": scene.manipulated_object,
+    "reference_object": scene.reference_object,
+    "object_groups": [asdict(g) for g in scene.object_groups],
+    "objects": objects,
   }
 
 
-def generation_key(task: ReleaseTaskConfig) -> dict[str, Any]:
-  """What a dataset must have been made with to serve ``task``."""
+def generation_key(task: ReleaseTaskConfig, scene: SceneConfig) -> dict[str, Any]:
+  """What a dataset must have been made with to serve ``task`` in ``scene``."""
+  dr = task.domain_randomization
+  friction = asdict(dr.friction)
+  friction.pop("support_object")  # Drawn by the release env.
+  start = asdict(task.start)
+  start.pop("dataset")
   return {
-    "relative_placement": placement_params(task.relative_placement),
-    "start": task.start.generation_params(),
+    "scene": _scene_params(scene),
+    "goals": asdict(task.goals),
+    "start": start,
+    "physics": {
+      "stiffness_damping_enabled": dr.stiffness_damping_enabled,
+      "stiffness_scale_range": dr.stiffness_scale_range,
+      "damping_scale_range": dr.damping_scale_range,
+      "joint_friction": asdict(dr.joint_friction),
+      "friction": friction,
+    },
   }
+
+
+def _differences(want: Any, have: Any, where: str = "") -> list[str]:
+  if isinstance(want, dict) and isinstance(have, dict):
+    return [
+      line
+      for k in sorted(set(want) | set(have))
+      for line in _differences(want.get(k), have.get(k), f"{where}.{k}" if where else k)
+    ]
+  if isinstance(want, list) and isinstance(have, list) and len(want) == len(have):
+    return [line for i, (w, h) in enumerate(zip(want, have)) for line in _differences(w, h, f"{where}[{i}]")]
+  return [] if want == have else [f"{where}: the dataset has {have}, the configs {want}"]
 
 
 def file_sha256(path: Path) -> str:
@@ -81,27 +121,25 @@ def read_meta(dataset: Path) -> dict[str, Any]:
   return json.loads(path.read_text())
 
 
-def check_meta(task: ReleaseTaskConfig, meta: dict[str, Any], scene_name: str) -> None:
-  """Raise if the dataset was not generated for this task's placement and start
-  settings, scene, or size variants."""
+def check_meta(task: ReleaseTaskConfig, scene: SceneConfig, meta: dict[str, Any]) -> None:
+  """Raise if the dataset was not generated for this scene, these goals, start settings and
+  physics ranges, or these size variants."""
   dataset = task.start.dataset
+  again = "regenerate it with scripts/generate_release_starts.py"
   if meta.get("format_version") != FORMAT_VERSION:
-    raise ConfigError(f"{dataset}: format version {meta.get('format_version')} != {FORMAT_VERSION}")
-  want = json.loads(json.dumps(generation_key(task)))
-  for key, value in want.items():
-    if meta.get(key) != value:
-      raise ConfigError(
-        f"{dataset} was generated with {key}={meta.get(key)}, but the task has {value}; "
-        "regenerate it with scripts/generate_release_starts.py"
-      )
-  if meta.get("scene_name") != scene_name:
-    raise ConfigError(f"{dataset} was generated for scene {meta.get('scene_name')!r}, not {scene_name!r}")
+    raise ConfigError(
+      f"{dataset}: format version {meta.get('format_version')} != {FORMAT_VERSION}; {again}"
+    )
+  want = json.loads(json.dumps(generation_key(task, scene)))
+  wrong = _differences(want, {k: meta.get(k) for k in want})
+  if wrong:
+    raise ConfigError(f"{dataset} was generated with other settings; {again}:\n  " + "\n  ".join(wrong))
   sizes = task.domain_randomization.object_size_variants
   want_scales = sorted(sizes.scales) if sizes.enabled else [1.0]
   have = set(round(s, 6) for s in meta.get("variant_scales", []))
   missing = [s for s in want_scales if round(s, 6) not in have]
   if missing:
-    raise ConfigError(f"{dataset} has no start states for size scales {missing}; regenerate it")
+    raise ConfigError(f"{dataset} has no start states for size scales {missing}; {again}")
 
 
 @dataclass

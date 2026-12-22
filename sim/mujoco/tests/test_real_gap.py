@@ -9,6 +9,7 @@ import torch
 
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.utils.lab_api.math import quat_error_magnitude, quat_mul
+from tabletop_sim.scene import read_config
 from tabletop_sim.scene import ConfigError, load_scene_config, load_task_config
 from tabletop_sim.tasks.common import mdp as common_mdp
 from tabletop_sim.tasks.common.env_cfg import (
@@ -49,7 +50,7 @@ def _write(path: Path, data: dict) -> Path:
 
 
 def _task(tmp_path: Path, base: Path = STANDARD_TASK, dr: dict | None = None, **top) -> Path:
-  data = json.loads(base.read_text())
+  data = read_config(base)
   data.update(top)
   data.setdefault("domain_randomization", {}).update(dr or {})
   if "curriculum" in data:
@@ -59,9 +60,8 @@ def _task(tmp_path: Path, base: Path = STANDARD_TASK, dr: dict | None = None, **
 
 
 def _scene(tmp_path: Path, support: dict | None = None, embodiment: str | None = None) -> Path:
-  data = json.loads(CUBE_SCENE.read_text())
-  if support is not None:
-    data["support_surface"] = support
+  data = read_config(CUBE_SCENE)
+  data["support_surface"] = support
   if embodiment is not None:
     data["robot"]["embodiment"] = embodiment
   return _write(tmp_path / "scene.json", data)
@@ -112,7 +112,7 @@ def test_defaults_add_nothing():
 def test_latency_task_wiring():
   task = load_task_config(LATENCY_TASK)
   assert task.object_pose_delay_substeps == DELAY_SUBSTEPS
-  scene = load_scene_config(CONFIGS_DIR / "grasp" / "scenes" / "jenga" / "tabletop_jenga_wxai.json")
+  scene = load_scene_config(CONFIGS_DIR / "scenes" / "jenga" / "tabletop_jenga_wxai.yaml")
   if not scene.manipulated.asset_path.exists():
     pytest.skip("jenga mesh missing")
   cfg = make_grasp_env_cfg_from_configs(scene, task)
@@ -685,8 +685,8 @@ def test_joints_task_wiring(tmp_path):
     make_grasp_env_cfg(
       _scene(tmp_path), _task(tmp_path, action={"command_delay_s": 0.006}), "delta_joint_abs_gripper"
     )
-  friction_scene = json.loads((CONFIGS_DIR / "grasp" / "scenes" / "jenga" / "tabletop_jenga_wxai_friction.json").read_text())
-  jenga_scene = json.loads((CONFIGS_DIR / "grasp" / "scenes" / "jenga" / "tabletop_jenga_wxai.json").read_text())
+  friction_scene = read_config((CONFIGS_DIR / "scenes" / "jenga" / "tabletop_jenga_wxai_friction.yaml"))
+  jenga_scene = read_config((CONFIGS_DIR / "scenes" / "jenga" / "tabletop_jenga_wxai.yaml"))
   assert friction_scene["robot"].pop("embodiment") == "trossen_wxai_base_real_friction"
   assert jenga_scene["robot"].pop("embodiment") == "trossen_wxai_base_real"
   assert friction_scene == jenga_scene

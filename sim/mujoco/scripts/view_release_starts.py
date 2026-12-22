@@ -1,9 +1,9 @@
 """Step through a release start-state dataset in the MuJoCo viewer (env ``wxai_mjlab``).
 
-  python scripts/view_release_starts.py [--scene JSON] [--task JSON] [--dataset PT] [--row N] [--shuffle]
+  python scripts/view_release_starts.py [--scene YAML] [--task YAML] [--dataset PT] [--row N] [--shuffle]
 
 Shows one row at a time, as it was recorded: the arm's joints, the held object and the
-relative objects. Nothing is simulated. The goal is drawn as a green sphere at its centre,
+reference objects. Nothing is simulated. The goal is drawn as a green sphere at its centre,
 with an arrow along its z axis. For box symmetry the arrow is drawn on the copy nearest the
 object; for spin_z, z is the axis the object may spin about. Each row's numbers are printed
 to the terminal.
@@ -34,9 +34,9 @@ from mjlab.scene import Scene, SceneCfg
 from tabletop_sim.embodiments import build_entity_cfg, get_embodiment
 from tabletop_sim.scene import load_scene_config, scene_entity_cfgs
 from tabletop_sim.scene.release_config import load_release_task_config
+from tabletop_sim.tasks.common.mdp import symmetry
 from tabletop_sim.tasks.release import starts as starts_io
 from tabletop_sim.tasks.release.env_cfg import DEFAULT_SCENE, DEFAULT_TASK
-from tabletop_sim.tasks.release.mdp import placement
 
 # GLFW key codes the viewer passes to key_callback.
 KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 262, 263, 264, 265
@@ -78,11 +78,15 @@ class StartViewer:
     self.joint_qpos = [m.jnt_qposadr[m.joint(f"robot/{j}").id] for j in self.joint_names]
     obj = self.scene_cfg.manipulated_object
     self.obj_body = m.body(f"{obj}/{obj}").id
-    self.free_qpos = {
-      name: m.jnt_qposadr[m.body(f"{name}/{name}").jntadr[0]] for name in (obj, *self.support_names)
-    }
+    self.free_qpos, self.mocap = {}, {}
+    for name in (obj, *self.support_names):
+      body = m.body(f"{name}/{name}")
+      if body.jntnum[0]:
+        self.free_qpos[name] = m.jnt_qposadr[body.jntadr[0]]
+      else:
+        self.mocap[name] = int(m.body_mocapid[body.id])
     self.obj = obj
-    self.symmetry = self.task.relative_placement.goal_symmetry
+    self.symmetry = self.scene_cfg.manipulated.symmetry
     self.index = min(max(args.row, 0), self.n - 1)
     self.lock = threading.Lock()
     self.dirty = True
@@ -97,29 +101,33 @@ class StartViewer:
     a = self.free_qpos[self.obj]
     d.qpos[a : a + 7] = r["object_root_state"][k][:7]
     for s, name in enumerate(self.support_names):
-      a = self.free_qpos[name]
-      d.qpos[a : a + 7] = r["support_root_state"][k][s][:7]
+      pose = r["support_root_state"][k][s][:7]
+      if name in self.mocap:
+        d.mocap_pos[self.mocap[name]], d.mocap_quat[self.mocap[name]] = pose[:3], pose[3:]
+      else:
+        a = self.free_qpos[name]
+        d.qpos[a : a + 7] = pose
     mujoco.mj_forward(self.model, d)
 
   def goal_quat_near_object(self, k: int) -> np.ndarray:
     goal = torch.tensor(self.rows["goal_pose"][k][3:7])[None]
     cur = torch.tensor(self.rows["object_root_state"][k][3:7])[None]
-    return placement.closest_symmetric_quat(goal, cur, self.symmetry)[0].numpy()
+    return symmetry.closest_symmetric_quat(goal, cur, self.symmetry)[0].numpy()
 
   def describe(self, k: int, position: int) -> str:
     """Row ``k``'s numbers; ``position`` is its place in the viewing order."""
     r = self.rows
-    goal, anchor = r["goal_pose"][k], r["anchor_pose"][k]
+    goal, reference = r["goal_pose"][k], r["reference_pose"][k]
     obj = r["object_root_state"][k]
-    a_q = anchor[3:7]
+    a_q = reference[3:7]
     offset = _quat_apply(_quat_inv(a_q), obj[:3] - goal[:3])
     g_near = self.goal_quat_near_object(k)
-    rot = math.degrees(float(placement.rotation_angle(torch.tensor(g_near)[None], torch.tensor(obj[3:7])[None])[0]))
+    rot = math.degrees(float(symmetry.rotation_angle(torch.tensor(g_near)[None], torch.tensor(obj[3:7])[None])[0]))
     yaw = math.degrees(2 * math.atan2(a_q[3], a_q[0]))
     speed = float(np.linalg.norm(obj[7:10]))
     return (
-      f"row {k} ({position + 1}/{self.n}): scale {r['variant_scale'][k]:.2f}, anchor yaw {yaw:+.1f} deg, "
-      f"object - goal in the anchor frame (mm) [{offset[0] * 1000:+.1f}, {offset[1] * 1000:+.1f}, "
+      f"row {k} ({position + 1}/{self.n}): scale {r['variant_scale'][k]:.2f}, reference yaw {yaw:+.1f} deg, "
+      f"object - goal in the reference frame (mm) [{offset[0] * 1000:+.1f}, {offset[1] * 1000:+.1f}, "
       f"{offset[2] * 1000:+.1f}], rotation from the {self.symmetry} goal {rot:.1f} deg, speed {speed * 1000:.0f} mm/s"
     )
 
@@ -176,8 +184,8 @@ class StartViewer:
 
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument("--scene", default=str(DEFAULT_SCENE), help="release scene JSON")
-  parser.add_argument("--task", default=str(DEFAULT_TASK), help="release task JSON")
+  parser.add_argument("--scene", default=str(DEFAULT_SCENE), help="release scene file")
+  parser.add_argument("--task", default=str(DEFAULT_TASK), help="release task file")
   parser.add_argument("--dataset", default=None, help="start .pt (default: the task's start.dataset)")
   parser.add_argument("--row", type=int, default=0, help="position in the viewing order to start at")
   parser.add_argument("--shuffle", action="store_true", help="view the rows in a random order")

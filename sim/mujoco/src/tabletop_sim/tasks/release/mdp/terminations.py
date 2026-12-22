@@ -1,4 +1,4 @@
-"""Release termination terms: the object dropped, or a relative object toppled."""
+"""Release termination terms: the object dropped, or a reference object toppled."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def support_toppled(
   tilt_deg: float,
   displacement_m: float,
 ) -> torch.Tensor:
-  """Some relative object turned more than ``tilt_deg`` or moved more than
+  """Some reference object turned more than ``tilt_deg`` or moved more than
   ``displacement_m`` from its reset pose."""
   d, angle = task_state.support_displacement(env, command_name, support_names)
   return ((angle > math.radians(tilt_deg)) | (d > displacement_m)).any(dim=-1)

@@ -19,12 +19,12 @@ from tabletop_sim.tasks.grasp import env_cfg as grasp_env_cfg
 from tabletop_sim.tasks.grasp.mdp import metrics as grasp_metrics
 
 CUP_TASKS = CONFIGS_DIR / "grasp" / "tasks" / "cup"
-CUP_SCENE = CONFIGS_DIR / "grasp" / "scenes" / "cup" / "tabletop_cup_wxai_friction_grip_base8mm.json"
+CUP_SCENE = CONFIGS_DIR / "scenes" / "cup" / "tabletop_cup_wxai_friction_grip_base8mm.yaml"
 VARIANTS = ("front", "near_rim", "left_rim", "right_rim")
 
 
 def _cfg(name: str) -> GraspCompatibilityConfig:
-  return load_task_config(CUP_TASKS / f"grasp_cup_10hz_{name}.json").grasp_compatibility
+  return load_task_config(CUP_TASKS / f"grasp_cup_10hz_{name}.yaml").grasp_compatibility
 
 
 def _axis_quat(axis, deg, n=1) -> torch.Tensor:
@@ -32,9 +32,13 @@ def _axis_quat(axis, deg, n=1) -> torch.Tensor:
   return quat_from_angle_axis(torch.full((n,), math.radians(deg)), a / torch.linalg.norm(a, dim=-1, keepdim=True))
 
 
-def _terms(cfg: GraspCompatibilityConfig, tcp_pos, tcp_quat, obj_pos, obj_quat, scale=None) -> gc.CompatibilityTerms:
+def _terms(
+  cfg: GraspCompatibilityConfig, tcp_pos, tcp_quat, obj_pos, obj_quat, scale=None, symmetry=None
+) -> gc.CompatibilityTerms:
   n = tcp_pos.shape[0]
-  p = gc.config_params(cfg)
+  p = gc.config_params(cfg, load_scene_config(CUP_SCENE))
+  assert p["symmetry"] == "spin_z"  # the cup's, from the scene
+  p["symmetry"] = symmetry or p["symmetry"]
   return gc.compatibility_terms(
     tcp_pos, tcp_quat, obj_pos, obj_quat, torch.ones(n) if scale is None else scale,
     canonical_quat=torch.tensor(p["canonical_quat"]),
@@ -142,8 +146,7 @@ def test_spinning_the_cup_about_its_axis_does_not_change_the_reward(name):
   for x in r[1:]:
     torch.testing.assert_close(x, r[0], atol=1e-5, rtol=0)
   # Without the symmetry the same spin does change it.
-  none = replace(cfg, symmetry="none")
-  assert float(_terms(none, tcp_p, tcp_q, OBJ_POS, _axis_quat([0, 0, 1], 90.0)).reward) < float(r[0]) - 0.1
+  assert float(_terms(cfg, tcp_p, tcp_q, OBJ_POS, _axis_quat([0, 0, 1], 90.0), symmetry="none").reward) < float(r[0]) - 0.1
 
 
 def test_translating_object_and_gripper_together_does_not_change_the_reward():
@@ -266,11 +269,14 @@ def test_missing_block_is_disabled():
 @pytest.mark.parametrize(
   ("edit", "message"),
   [
-    ({"symmetry": "cylinder"}, "symmetry must be one of"),
+    ({"symmetry": "spin_z"}, "scene"),
+    ({"canonical_quat": [1.0, 0.0, 0.0, 0.0]}, "scene"),
+    ({"target_position": [0.0, 0.0, 0.0]}, "together"),
+    ({"target_position": [0.0, 0.0, 0.0], "target_quaternion": [1, 0, 0, 0], "target_file": "g.yaml"}, "not both"),
     ({"target_quaternion": [1.0, 1.0, 0.0, 0.0]}, "unit length"),
     ({"target_position": [0.0, 0.0]}, "list of 3"),
     ({"weight": -0.5}, "nonnegative"),
-    ({"fine_position_scale": "30"}, "must be a number"),
+    ({"fine_position_scale": "30"}, "number"),
     ({"enabled": "yes"}, "must be a bool"),
     ({"bonus": 1.0}, "unknown keys"),
     ({"fine_fraction": 1.5}, "in \\[0, 1\\]"),
@@ -295,54 +301,86 @@ def test_old_scale_names_still_load():
 
 
 def test_quaternions_are_normalized_with_w_nonnegative():
-  c = GraspCompatibilityConfig.from_dict({"target_quaternion": [-0.70710, 0.0, -0.70712, 0.0]})
+  c = GraspCompatibilityConfig.from_dict({"target_position": [0, 0, 0], "target_quaternion": [-0.70710, 0.0, -0.70712, 0.0]})
   assert c.target_quaternion[0] > 0 and math.isclose(math.hypot(*c.target_quaternion), 1.0, abs_tol=1e-9)
 
 
 def _terms_of(task):
   scene = load_scene_config(CUP_SCENE)
   ent = common_cfg.Entities(get_embodiment(scene.robot.embodiment), scene.manipulated.name)
-  return grasp_env_cfg._rewards(task, ent), grasp_env_cfg._metrics(task, ent)
+  return grasp_env_cfg._rewards(task, scene, ent), grasp_env_cfg._metrics(task, scene, ent)
+
+
+def test_the_target_is_required_and_can_come_from_a_file(tmp_path):
+  from tabletop_sim.scene import ConfigError
+
+  target = tmp_path / "best_grasp.yaml"
+  cfg = GraspCompatibilityConfig.from_dict({"enabled": True, "target_file": "best_grasp.yaml"}, tmp_path)
+  assert cfg.target_file == target.resolve()  # loads before discovery has written it
+  with pytest.raises(ConfigError, match="does not exist"):
+    cfg.resolve_target("cup")
+  with pytest.raises(ConfigError, match="without a target"):
+    GraspCompatibilityConfig(enabled=True).resolve_target("cup")
+  target.write_text("object: cup\ntarget_position: [0.01, 0.02, 0.03]\ntarget_quaternion: [0.0, 1.0, 0.0, 0.0]\n")
+  got = cfg.resolve_target("cup")
+  assert got.target_position == (0.01, 0.02, 0.03) and got.target_quaternion == (0.0, 1.0, 0.0, 0.0)
+  assert got.target_file is None
+  with pytest.raises(ConfigError, match="manipulated object is 'mug'"):
+    cfg.resolve_target("mug")
+
+
+def test_a_target_file_gives_the_same_reward_as_the_same_target_by_hand(tmp_path):
+  by_hand = load_task_config(CUP_TASKS / "grasp_cup_10hz_near_rim.yaml")
+  c = by_hand.grasp_compatibility
+  path = tmp_path / "best_grasp.yaml"
+  path.write_text(f"object: cup\ntarget_position: {list(c.target_position)}\ntarget_quaternion: {list(c.target_quaternion)}\n")
+  from_file = replace(c, target_position=None, target_quaternion=None, target_file=path)
+  scene = load_scene_config(CUP_SCENE)
+  make = lambda task: grasp_env_cfg.make_grasp_env_cfg_from_configs(scene, task, num_envs=1).rewards  # noqa: E731
+  a, b = make(by_hand), make(replace(by_hand, grasp_compatibility=from_file))
+  a, b = a["grasp_compatibility"], b["grasp_compatibility"]
+  assert a.func is b.func and a.weight == b.weight and a.params.keys() == b.params.keys()
+  numbers = lambda params: {k: v for k, v in params.items() if isinstance(v, (int, float, str, tuple))}  # noqa: E731
+  assert numbers(a.params).keys() == numbers(b.params).keys() and len(numbers(a.params)) > 5
+  for key, value in numbers(a.params).items():
+    assert numbers(b.params)[key] == (pytest.approx(value) if not isinstance(value, str) else value), key
 
 
 def _summary(terms: dict) -> dict:
   return {k: (getattr(v.func, "__name__", type(v.func).__name__), getattr(v, "weight", None)) for k, v in terms.items()}
 
 
-def test_disabled_reward_leaves_rewards_and_metrics_unchanged():
-  """The baseline (block present, disabled), a task without the block, and an enabled task
-  differ only by the compatibility reward and its three metrics."""
-  baseline = load_task_config(CUP_TASKS / "grasp_cup_10hz.json")
+def test_the_enabled_reward_replaces_reach_and_adds_its_metrics():
+  """The baseline (block present, disabled) and a task without the block are the same; an
+  enabled task has the compatibility reward in place of reach, whatever w_reach is."""
+  baseline = load_task_config(CUP_TASKS / "grasp_cup_10hz.yaml")
   absent = replace(baseline, grasp_compatibility=GraspCompatibilityConfig())
-  enabled = load_task_config(CUP_TASKS / "grasp_cup_10hz_left_rim.json")
+  enabled = load_task_config(CUP_TASKS / "grasp_cup_10hz_left_rim.yaml")
   r_base, m_base = _terms_of(baseline)
   r_abs, m_abs = _terms_of(absent)
   r_en, m_en = _terms_of(enabled)
   assert _summary(r_base) == _summary(r_abs) and _summary(m_base) == _summary(m_abs)
   assert "grasp_compatibility" not in r_base and not {"grasp_compatibility", "grasp_position_error", "grasp_orientation_error"} & set(m_base)
-  assert set(r_en) - set(r_base) == {"grasp_compatibility"}
+  assert set(r_en) ^ set(r_base) == {"grasp_compatibility", "reach"} and "reach" in r_base
   assert set(m_en) - set(m_base) == {"grasp_compatibility", "grasp_position_error", "grasp_orientation_error"}
-  # The compatibility variants turn reach off; everything else is the baseline's.
-  extra = {k: v for k, v in _summary(r_en).items() if k not in ("grasp_compatibility", "reach")}
+  extra = {k: v for k, v in _summary(r_en).items() if k != "grasp_compatibility"}
   assert extra == {k: v for k, v in _summary(r_base).items() if k != "reach"}
-  assert r_en["reach"].weight == 0.0 and r_base["reach"].weight > 0.0
+  assert r_base["reach"].weight == pytest.approx(0.5 / baseline.reward_normalization)
   assert r_en["grasp_compatibility"].weight == pytest.approx(enabled.grasp_compatibility.weight / enabled.reward_normalization)
   assert m_en["grasp_position_error"].reduce == "last" and m_en["grasp_compatibility"].reduce == "mean"
 
 
-def test_cup_tasks_differ_only_in_the_compatibility_block_and_reach():
+def test_cup_tasks_differ_only_in_the_compatibility_block():
   from dataclasses import asdict
 
-  base = asdict(load_task_config(CUP_TASKS / "grasp_cup_10hz.json"))
+  base = asdict(load_task_config(CUP_TASKS / "grasp_cup_10hz.yaml"))
   base.pop("grasp_compatibility")
-  assert base.pop("w_reach") == 0.5
   for name in VARIANTS:
-    task = load_task_config(CUP_TASKS / f"grasp_cup_10hz_{name}.json")
+    task = load_task_config(CUP_TASKS / f"grasp_cup_10hz_{name}.yaml")
     d = asdict(task)
     c = d.pop("grasp_compatibility")
-    assert d.pop("w_reach") == 0.0, name  # the coarse terms replace reach
     assert d == base, name
-    assert c["enabled"] and c["symmetry"] == "spin_z" and c["weight"] == 1.0
+    assert c["enabled"] and c["weight"] == 1.0
     assert (c["fine_position_scale"], c["fine_rotation_scale"]) == (30.0, 1.5)
     assert (c["fine_fraction"], c["coarse_position_scale"], c["coarse_rotation_scale"]) == (0.5, 5.0, 0.5)
     assert (c["position_weight"], c["rotation_weight"], c["joint_weight"]) == (0.25, 0.25, 0.5)

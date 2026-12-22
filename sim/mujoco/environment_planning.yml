@@ -1,0 +1,25 @@
+# conda env create -f environment_planning.yml && conda activate wxai_planning
+# environment.yml plus cuRobo V2, for grasp discovery and release start generation
+# (docs/grasp_planning.md). Linux, an NVIDIA GPU newer than Turing, driver >= 580.65.06.
+# Needs git: cuRobo is not on PyPI, and takes its version from the checkout.
+name: wxai_planning
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - git
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.11.0+cu128
+      - mjlab==1.6.0
+      - mujoco==3.11.0
+      - mujoco-warp==3.11.0
+      - warp-lang==1.17.0
+      - rsl-rl-lib==5.4.2
+      - wandb<0.29
+      - pytest
+      - pytest-xdist
+      # cu12: the CUDA 12.8 that this torch is built for. The commit the planner was written against.
+      - nvidia-curobo[cu12] @ git+https://github.com/NVlabs/curobo@6ff3042601382963acbd98f73a60f12a4540786c
+      - -e .

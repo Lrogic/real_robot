@@ -1,43 +1,27 @@
-"""Release task configuration (JSON) and its validation.
+"""Release task configuration (YAML) and its validation.
 
-The release task starts with the manipulated object grasped and near a goal
-pose that is defined relative to other scene objects (the "relative objects",
-e.g. two standing jenga blocks for a bridge). Its layout lives in the anchor
-frame: origin on the support surface, z up, x/y turned by the anchor yaw. At
-every start state the anchor is sampled in a disk with a yaw range, and each
-relative object and the goal are placed at ``T_world_anchor @ pose_in_anchor``.
+The release task starts with the manipulated object grasped at the end of the transport and
+ends with it placed at its goal. Both poses are the manipulated object's, given in the frame of
+the scene's ``reference_object`` (an object, or a group of objects that share a frame)::
 
-Release task JSON layout (see ``configs/release/tasks/jenga/release_tower_wxai.json``,
-which lists every option)::
+  <shared with the grasp task: smoothness / joint-limit / gripper-switch weights,
+   reward_normalization, include_is_grasped_obs, grasp_min_force, grasp_max_angle_deg,
+   grasp_max_closure, timing, action, curriculum>
+  <release rewards and terminations: w_place ... topple_displacement_m>
+  domain_randomization: <grasp's, minus size-variant clearance, plus friction.support_object>
+  goal_pose_noise: <PoseNoiseSourceConfig>
+  goals: <GoalsConfig: transport_goal_pose, release_goal_pose, transport_goal_tolerance>
+  start: <StartConfig: dataset, transport_goal_noise, settle_steps_range>
 
-  {
-    <shared with the grasp task: smoothness / joint-limit / gripper-switch weights,
-     reward_normalization, include_is_grasped_obs, grasp_min_force,
-     grasp_max_angle_deg, grasp_max_closure, timing, action, curriculum>,
-    <release rewards and terminations: w_place ... topple_displacement_m>,
-    "domain_randomization": {<grasp's, minus object_reset_radius /
-                              object_reset_yaw_range_deg / size-variant
-                              clearance, plus friction.support_object>},
-    "goal_pose_noise": {<PoseNoiseSourceConfig>},
-    "relative_placement": {"objects": {name: pose}, "goal_pose": pose,
-                           "goal_symmetry": "box" | "none" | "spin_z", "anchor_center": [x, y],
-                           "anchor_radius": r, "anchor_yaw_deg": y0,
-                           "anchor_yaw_range_deg": dy},
-    "start": {"dataset": path, "arrival": "ball_cap" | "offset",
-              "ball_radius": r, "min_height_above_goal": h,
-              "tcp_rotation_noise_std_deg": s, "offset_m": [x, y, z],
-              "offset_position_noise_std_m": [sx, sy, sz],
-              "offset_rotation_noise_std_deg": [rx, ry, rz],
-              "transport_clearance": c, "settle_steps_range": [lo, hi]}
-  }
-
-Poses are ``[x, y, z, qw, qx, qy, qz]``.
+``configs/release/tasks/tape/release_tape.yaml`` lists every option. Poses are
+``[x, y, z, qw, qx, qy, qz]``. Where the objects start, and how they are randomized, is the
+scene's.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -51,201 +35,161 @@ from tabletop_sim.scene.config import (
   JointFrictionConfig,
   ObjectPoseNoiseConfig,
   ObjectSizeVariantsConfig,
+  PlacementUnit,
   Pose,
   PoseNoiseSourceConfig,
   SceneConfig,
   TimingConfig,
   _check_keys,
+  _number,
   _pose,
-  _read_json,
   _vec,
+  read_config,
 )
 
-GOAL_SYMMETRIES = ("box", "none", "spin_z")
-START_ARRIVALS = ("ball_cap", "offset")
 RETREAT_MODES = ("height", "distance")
-OFFSET_FIELDS = ("offset_m", "offset_position_noise_std_m", "offset_rotation_noise_std_deg")
-
-
-def _number(where: str, value: Any) -> float:
-  if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-    raise ConfigError(f"{where} must be a finite number, got {value!r}")
-  return float(value)
+_REMOVED = {
+  "relative_placement": "the scene's reference_object (its nominal pose, symmetry and "
+  "pose_randomization) and task.goals",
+}
+_REMOVED_START = (
+  "arrival", "ball_radius", "min_height_above_goal", "tcp_rotation_noise_std_deg", "offset_m",
+  "offset_position_noise_std_m", "offset_rotation_noise_std_deg", "transport_clearance",
+)
 
 
 @dataclass(frozen=True)
-class RelativePlacementConfig:
-  """The relative objects' layout and the goal pose, both in the anchor frame,
-  and where the anchor is sampled."""
+class TransportToleranceConfig:
+  """How far the object may end from the destination the transport was asked for."""
 
-  objects: tuple[tuple[str, Pose], ...]
-  """(scene object name, pose in the anchor frame) of every relative object."""
-  goal_pose: Pose
-  """Goal pose of the manipulated object in the anchor frame."""
-  goal_symmetry: Literal["box", "none", "spin_z"] = "box"
-  """``box``: the four orientations that differ by 180 deg about the object's own
-  x, y or z axis are the same goal. ``none``: only the exact orientation. ``spin_z``:
-  every turn about the object's own z is the same goal (a tape roll about its axis); the
-  goal used is the one turned to the object's current spin."""
-  anchor_center: tuple[float, float] = (-0.30, 0.15)
-  """World xy (relative to each env origin) of the disk the anchor origin is drawn from."""
-  anchor_radius: float = 0.05
-  """Radius (m) of that disk; the anchor origin is uniform over its area."""
-  anchor_yaw_deg: float = 0.0
-  anchor_yaw_range_deg: float = 30.0
-  """Anchor yaw ~ U[anchor_yaw_deg - range, anchor_yaw_deg + range] (deg), about world z."""
-
-  @property
-  def object_names(self) -> tuple[str, ...]:
-    return tuple(name for name, _ in self.objects)
-
-  def __post_init__(self) -> None:
-    where = "task.relative_placement"
-    if not self.objects:
-      raise ConfigError(f"{where}.objects must name at least one object")
-    if len(set(self.object_names)) != len(self.object_names):
-      raise ConfigError(f"{where}.objects has duplicate names")
-    if self.goal_symmetry not in GOAL_SYMMETRIES:
-      raise ConfigError(f"{where}.goal_symmetry must be one of {GOAL_SYMMETRIES}")
-    if not (math.isfinite(self.anchor_radius) and self.anchor_radius >= 0):
-      raise ConfigError(f"{where}.anchor_radius must be finite and nonnegative")
-    if not (math.isfinite(self.anchor_yaw_range_deg) and self.anchor_yaw_range_deg >= 0):
-      raise ConfigError(f"{where}.anchor_yaw_range_deg must be finite and nonnegative")
+  position_m: float = 0.02
+  rotation_deg: float = 10.0
+  """Angle to the closest symmetric copy of the requested orientation."""
 
   @classmethod
-  def from_dict(cls, data: Any) -> RelativePlacementConfig:
-    where = "task.relative_placement"
+  def from_dict(cls, data: Any) -> TransportToleranceConfig:
+    where = "task.goals.transport_goal_tolerance"
     if not isinstance(data, dict):
-      raise ConfigError(f"{where} must be an object")
+      raise ConfigError(f"{where} must be a mapping")
     _check_keys(where, data, cls)
-    for key in ("objects", "goal_pose"):
-      if key not in data:
-        raise ConfigError(f"{where}.{key} is required")
-    objects = data["objects"]
-    if not isinstance(objects, dict):
-      raise ConfigError(f"{where}.objects must map object names to poses")
-    kwargs: dict[str, Any] = {
-      "objects": tuple(
-        (str(name), _pose(f"{where}.objects[{name!r}]", pose)) for name, pose in objects.items()
-      ),
-      "goal_pose": _pose(f"{where}.goal_pose", data["goal_pose"]),
-    }
-    if "goal_symmetry" in data:
-      kwargs["goal_symmetry"] = data["goal_symmetry"]
-    if "anchor_center" in data:
-      kwargs["anchor_center"] = _vec(f"{where}.anchor_center", data["anchor_center"], 2)
-    for name in ("anchor_radius", "anchor_yaw_deg", "anchor_yaw_range_deg"):
+    kwargs = {k: _number(f"{where}.{k}", v) for k, v in data.items()}
+    for k, v in kwargs.items():
+      if v <= 0:
+        raise ConfigError(f"{where}.{k} must be positive, got {v}")
+    return cls(**kwargs)
+
+
+@dataclass(frozen=True)
+class GoalsConfig:
+  """Manipulated object poses in the reference frame (``scene.reference``). At every start the
+  reference's orientation is first replaced by its symmetric copy closest to nominal
+  (``tasks/common/mdp/symmetry.py::goal_in_world``)."""
+
+  release_goal_pose: Pose
+  """Where the object ends up after the release."""
+  transport_goal_pose: Pose | None = None
+  """Where the held object is when the release policy takes over. None: not specified yet, so
+  grasp discovery and start generation refuse the task."""
+  transport_goal_tolerance: TransportToleranceConfig = field(default_factory=TransportToleranceConfig)
+
+  def require_transport_goal(self) -> Pose:
+    if self.transport_goal_pose is None:
+      raise ConfigError(
+        "task.goals.transport_goal_pose is not set: give the held object's pose, in the reference "
+        "frame, at which the release policy should take over"
+      )
+    return self.transport_goal_pose
+
+  @classmethod
+  def from_dict(cls, data: Any) -> GoalsConfig:
+    where = "task.goals"
+    if not isinstance(data, dict):
+      raise ConfigError(f"{where} must be a mapping")
+    _check_keys(where, data, cls)
+    if "release_goal_pose" not in data:
+      raise ConfigError(f"{where}.release_goal_pose is required")
+    transport = data.get("transport_goal_pose")
+    return cls(
+      release_goal_pose=_pose(f"{where}.release_goal_pose", data["release_goal_pose"]),
+      transport_goal_pose=None if transport is None else _pose(f"{where}.transport_goal_pose", transport),
+      transport_goal_tolerance=TransportToleranceConfig.from_dict(data.get("transport_goal_tolerance", {})),
+    )
+
+
+@dataclass(frozen=True)
+class TransportGoalNoiseConfig:
+  """Perturbation of the transport goal, drawn before the motion is planned: N(0, std) per axis
+  of the symmetry-adjusted reference frame, each component clipped at ``clip_sigma`` std. The
+  rotation (a rotation vector) turns the object about its own origin. The release goal stays."""
+
+  position_std_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  rotation_std_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
+  clip_sigma: float = 2.0
+
+  @property
+  def max_position_m(self) -> float:
+    return self.clip_sigma * math.hypot(*self.position_std_m)
+
+  @property
+  def max_rotation_deg(self) -> float:
+    return self.clip_sigma * math.hypot(*self.rotation_std_deg)
+
+  @classmethod
+  def from_dict(cls, data: Any) -> TransportGoalNoiseConfig:
+    where = "task.start.transport_goal_noise"
+    if not isinstance(data, dict):
+      raise ConfigError(f"{where} must be a mapping")
+    _check_keys(where, data, cls)
+    kwargs: dict[str, Any] = {}
+    for name in ("position_std_m", "rotation_std_deg"):
       if name in data:
-        kwargs[name] = _number(f"{where}.{name}", data[name])
+        kwargs[name] = _vec(f"{where}.{name}", data[name], 3)
+        if min(kwargs[name]) < 0:
+          raise ConfigError(f"{where}.{name} must be nonnegative, got {data[name]}")
+    if "clip_sigma" in data:
+      kwargs["clip_sigma"] = _number(f"{where}.clip_sigma", data["clip_sigma"])
+      if kwargs["clip_sigma"] <= 0:
+        raise ConfigError(f"{where}.clip_sigma must be positive")
     return cls(**kwargs)
 
 
 @dataclass(frozen=True)
 class StartConfig:
-  """The start-state dataset and how its states were produced (read by
-  ``scripts/generate_release_starts.py``; the env checks the dataset was made
-  with these values).
-
-  ``arrival`` picks where the transport leaves the object:
-
-  - ``"ball_cap"``: at the goal plus an offset uniform in a ball cap above it
-    (``ball_radius``, ``min_height_above_goal``, world axes), then the TCP turns
-    by ``tcp_rotation_noise_std_deg`` about its own axes.
-  - ``"offset"``: first at the goal orientation with its centre at goal +
-    ``offset_m``, then moved by position noise ~ N(0, ``offset_position_noise_std_m``)
-    and rotation noise ~ N(0, ``offset_rotation_noise_std_deg``) about the object
-    centre, each component clipped at 2 std. Offset and noise are in the anchor
-    frame (z up, x/y turned with the anchor yaw), so they follow the relative
-    objects. For goals the object cannot be lowered onto (a roll hung on a
-    ruler), with the offset past the end the release policy slides it on from.
-
-  The other mode's fields are ignored."""
+  """The start-state dataset (``scripts/generate_release_starts.py``) and how its states are
+  produced; the env checks the dataset was made with these values."""
 
   dataset: Path | None = None
-  """Start-state ``.pt`` file, relative to the task JSON; its ``.meta.json``
-  sits beside it. None: the env cannot be built until one is generated."""
-  arrival: Literal["ball_cap", "offset"] = "ball_cap"
-  ball_radius: float = 0.04
-  """ball_cap: the arrival offset from the goal centre (world axes) is uniform in this ball..."""
-  min_height_above_goal: float = 0.01
-  """...restricted to offsets at least this far above the goal (a spherical cap)."""
-  tcp_rotation_noise_std_deg: float = 3.0
-  """ball_cap: after arriving, the TCP turns by roll / pitch / yaw ~ N(0, std) about its
-  own axes, each clipped at 2 std. The object turns with it."""
-  offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
-  """offset: mean displacement (m) of the object centre from the goal, anchor frame."""
-  offset_position_noise_std_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
-  """offset: std (m) of the position noise about the mean, per anchor axis."""
-  offset_rotation_noise_std_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
-  """offset: std (deg) of the rotation noise about the object centre, per anchor axis
-  (a rotation vector, applied after the goal orientation)."""
-  transport_clearance: float = 0.05
-  """Gap (m) between the lowest finger / object point and the top of the
-  highest relative object while crossing over to the goal."""
+  """Start-state ``.pt`` file, relative to the task file; its ``.meta.json`` sits beside it.
+  None: the env cannot be built until one is generated."""
+  transport_goal_noise: TransportGoalNoiseConfig = field(default_factory=TransportGoalNoiseConfig)
   settle_steps_range: tuple[int, int] = (0, 10)
-  """Control steps waited after the last waypoint, uniform in [lo, hi], before
-  the state is checked and recorded."""
+  """Control steps waited at the end of the transport, uniform in [lo, hi], before the state is
+  checked and recorded."""
 
   def __post_init__(self) -> None:
-    where = "task.start"
-    if not (math.isfinite(self.ball_radius) and self.ball_radius > 0):
-      raise ConfigError(f"{where}.ball_radius must be positive")
-    h = self.min_height_above_goal
-    if not (math.isfinite(h) and 0 <= h < self.ball_radius):
-      raise ConfigError(f"{where}.min_height_above_goal must be in [0, ball_radius)")
-    for name in ("tcp_rotation_noise_std_deg", "transport_clearance"):
-      value = getattr(self, name)
-      if not (math.isfinite(value) and value >= 0):
-        raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
-    if self.arrival not in START_ARRIVALS:
-      raise ConfigError(f"{where}.arrival must be one of {START_ARRIVALS}, got {self.arrival!r}")
-    if not all(math.isfinite(v) for v in self.offset_m):
-      raise ConfigError(f"{where}.offset_m must be finite")
-    for name in OFFSET_FIELDS[1:]:
-      if not all(math.isfinite(v) and v >= 0 for v in getattr(self, name)):
-        raise ConfigError(f"{where}.{name} must be finite and nonnegative")
     lo, hi = self.settle_steps_range
     if not (0 <= lo <= hi):
-      raise ConfigError(f"{where}.settle_steps_range must satisfy 0 <= lo <= hi")
-
-  def generation_params(self) -> dict[str, Any]:
-    """Everything except the dataset path: what a dataset must have been made with."""
-    out = asdict(self)
-    out.pop("dataset")
-    out["settle_steps_range"] = list(self.settle_steps_range)
-    if self.arrival == "ball_cap":
-      # The keys from before ``arrival`` existed, so datasets made then still match.
-      for name in ("arrival", *OFFSET_FIELDS):
-        out.pop(name)
-    else:
-      for name in OFFSET_FIELDS:
-        out[name] = list(out[name])
-    return out
+      raise ConfigError("task.start.settle_steps_range must satisfy 0 <= lo <= hi")
 
   @classmethod
   def from_dict(cls, data: Any, base_dir: Path) -> StartConfig:
     where = "task.start"
     if not isinstance(data, dict):
-      raise ConfigError(f"{where} must be an object")
+      raise ConfigError(f"{where} must be a mapping")
+    removed = [k for k in _REMOVED_START if k in data]
+    if removed:
+      raise ConfigError(
+        f"{where}: {removed} belonged to the scripted transport, which is gone. Give "
+        "task.goals.transport_goal_pose and task.start.transport_goal_noise instead"
+      )
     _check_keys(where, data, cls)
     kwargs: dict[str, Any] = {}
     if data.get("dataset") is not None:
       if not isinstance(data["dataset"], str) or not data["dataset"]:
         raise ConfigError(f"{where}.dataset must be a non-empty string or null")
       kwargs["dataset"] = (base_dir / data["dataset"]).resolve()
-    for name in (
-      "ball_radius",
-      "min_height_above_goal",
-      "tcp_rotation_noise_std_deg",
-      "transport_clearance",
-    ):
-      if name in data:
-        kwargs[name] = _number(f"{where}.{name}", data[name])
-    if "arrival" in data:
-      kwargs["arrival"] = data["arrival"]
-    for name in OFFSET_FIELDS:
-      if name in data:
-        kwargs[name] = _vec(f"{where}.{name}", data[name], 3)
+    if "transport_goal_noise" in data:
+      kwargs["transport_goal_noise"] = TransportGoalNoiseConfig.from_dict(data["transport_goal_noise"])
     if "settle_steps_range" in data:
       value = data["settle_steps_range"]
       if (
@@ -261,7 +205,7 @@ class StartConfig:
 @dataclass(frozen=True)
 class ReleaseFrictionConfig(FrictionRandomizationConfig):
   """Grasp's contact-pair friction randomization plus a third interface:
-  manipulated object vs. every relative object."""
+  manipulated object vs. every reference object."""
 
   support_object: FrictionCoefficients = (0.5, 0.005, 0.0001)
 
@@ -285,13 +229,10 @@ class ReleaseFrictionConfig(FrictionRandomizationConfig):
     return replace(base, support_object=value)  # type: ignore[arg-type]
 
 
-_RELEASE_DR_DROPPED = ("object_reset_radius", "object_reset_yaw_range_deg")
-
-
 @dataclass(frozen=True)
 class ReleaseDomainRandomizationConfig:
-  """Grasp's domain randomization without the reset placement (the start
-  comes from the dataset) and with block-support friction."""
+  """Grasp's domain randomization with object-reference friction and without the size variants'
+  reset clearance."""
 
   stiffness_damping_enabled: bool = False
   stiffness_scale_range: tuple[float, float] = (0.8, 1.2)
@@ -304,21 +245,11 @@ class ReleaseDomainRandomizationConfig:
   object_pose_delay_s: float = 0.0
   action_hold_probability: float = 0.0
 
-  def as_grasp(self) -> DomainRandomizationConfig:
-    """The equivalent grasp config (for code shared with the grasp env)."""
-    kwargs = {f.name: getattr(self, f.name) for f in fields(self)}
-    return DomainRandomizationConfig(**kwargs, object_reset_radius=0.0, object_reset_yaw_range_deg=0.0)
-
   @classmethod
   def from_dict(cls, data: Any) -> ReleaseDomainRandomizationConfig:
     where = "task.domain_randomization"
     if not isinstance(data, dict):
       raise ConfigError(f"{where} must be an object")
-    dropped = sorted(set(data) & set(_RELEASE_DR_DROPPED))
-    if dropped:
-      raise ConfigError(
-        f"{where}: {dropped} do not apply to release (the start state comes from the dataset)"
-      )
     _check_keys(where, data, cls)
     sizes = data.get("object_size_variants")
     if isinstance(sizes, dict) and "clearance" in sizes:
@@ -348,7 +279,7 @@ def _default_curriculum() -> CurriculumConfig:
 class ReleaseTaskConfig:
   """Reward, termination, observation and start-state parameters of the release task."""
 
-  relative_placement: RelativePlacementConfig
+  goals: GoalsConfig
   start: StartConfig = field(default_factory=StartConfig)
 
   # Shared with the grasp task (same meaning as in TaskConfig).
@@ -398,10 +329,10 @@ class ReleaseTaskConfig:
   retreat_distance: float = 0.10
   w_robot_collision: float = -1.0
   """Weight (nonpositive) of the fraction of the control step's substeps in which
-  a moving robot part touches the support surface or a relative object (the
-  ``touched_relative`` metric logs the relative objects alone)."""
+  a moving robot part touches the support surface or a reference object (the
+  ``touched_relative`` metric logs the reference objects alone)."""
   w_support_disturb: float = -1.0
-  """Weight (nonpositive) of the mean over relative objects of
+  """Weight (nonpositive) of the mean over reference objects of
   ``tanh(disturb_pos_scale * displacement + disturb_rot_scale * rotation)``
   from their reset poses."""
   disturb_pos_scale: float = 50.0
@@ -440,7 +371,7 @@ class ReleaseTaskConfig:
   far below the goal centre."""
   topple_tilt_deg: float = 30.0
   topple_displacement_m: float = 0.03
-  """A relative object counts as toppled past this tilt or displacement from its reset pose."""
+  """A reference object counts as toppled past this tilt or displacement from its reset pose."""
 
   goal_pose_noise: PoseNoiseSourceConfig = field(default_factory=_default_goal_noise)
   """Error of the actor's goal: one draw at reset, kept for the episode, scaled
@@ -534,32 +465,31 @@ class ReleaseTaskConfig:
     _ = self.object_pose_delay_substeps
     _ = self.command_delay_substeps
 
-  def validate_scene(self, scene: SceneConfig) -> None:
-    """The relative objects exist, are dynamic, and are neither the manipulated
-    object nor the support surface."""
-    names = {o.name: o for o in scene.objects}
-    support = scene.support_surface.object if scene.support_surface else None
-    for name in self.relative_placement.object_names:
-      where = f"task.relative_placement.objects[{name!r}]"
-      if name not in names:
-        raise ConfigError(f"{where}: no such scene object (have {sorted(names)})")
-      if name in (scene.manipulated_object, support):
-        raise ConfigError(f"{where}: must not be the manipulated object or the support surface")
-      if not names[name].dynamic:
-        raise ConfigError(f"{where}: must be dynamic")
+  def validate_scene(self, scene: SceneConfig) -> PlacementUnit:
+    """The scene's reference, which the goals are relative to."""
+    if scene.reference is None:
+      raise ConfigError(
+        f"release needs the scene's 'reference_object' ({scene.scene_name!r} has none): "
+        "task.goals are relative to it"
+      )
     if scene.support_surface is None:
-      raise ConfigError("release needs the scene's 'support_surface' (the anchor sits on it)")
+      raise ConfigError("release needs the scene's 'support_surface'")
+    return scene.reference
 
   @classmethod
   def from_dict(cls, data: dict[str, Any], base_dir: Path) -> ReleaseTaskConfig:
+    for name, new in _REMOVED.items():
+      if name in data:
+        raise ConfigError(
+          f"task.{name} was replaced by {new}. Release tasks from before that do not load; see "
+          "docs/grasp_planning.md, 'Migrating a release task'"
+        )
     _check_keys("task", data, cls)
-    if "relative_placement" not in data:
-      raise ConfigError("task.relative_placement is required")
-    kwargs: dict[str, Any] = {
-      "relative_placement": RelativePlacementConfig.from_dict(data["relative_placement"])
-    }
+    if "goals" not in data:
+      raise ConfigError("task.goals is required")
+    kwargs: dict[str, Any] = {"goals": GoalsConfig.from_dict(data["goals"])}
     for f in fields(cls):
-      if f.name not in data or f.name == "relative_placement":
+      if f.name not in data or f.name == "goals":
         continue
       value = data[f.name]
       if f.name == "start":
@@ -595,4 +525,4 @@ class ReleaseTaskConfig:
 
 def load_release_task_config(path: str | Path) -> ReleaseTaskConfig:
   path = Path(path).resolve()
-  return ReleaseTaskConfig.from_dict(_read_json(path), base_dir=path.parent)
+  return ReleaseTaskConfig.from_dict(read_config(path), base_dir=path.parent)

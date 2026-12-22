@@ -3,7 +3,7 @@
 Compares how a gripped jenga block behaves with the original model, the joint-friction
 model, and the friction model with the gripper matched to the real one
 (trossen_wxai_base_real_friction_grip). Each model runs the jenga scene and
-configs/grasp/tasks/jenga/grasp_wxai.json with two edits: the block's reset yaw is 0, so the scripted
+configs/grasp/tasks/jenga/grasp_wxai.yaml with two edits: the block's reset yaw is 0, so the scripted
 grasp needs no rotation, and action.gripper_goal_time_s is --gripper-goal-time-s (the real
 loop's 0.5 s by default). Block size variants stay on.
 
@@ -34,8 +34,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import tempfile
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -45,30 +45,29 @@ SIM = Path(__file__).resolve().parents[3] / "sim" / "mujoco"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 DEVICE = "cuda:0"
 SCENES = {
-  "trossen_wxai_base_real": "tabletop_jenga_wxai.json",
-  "trossen_wxai_base_real_friction": "tabletop_jenga_wxai_friction.json",
-  "trossen_wxai_base_real_friction_grip": "tabletop_jenga_wxai_friction_grip.json",
+  "trossen_wxai_base_real": "tabletop_jenga_wxai.yaml",
+  "trossen_wxai_base_real_friction": "tabletop_jenga_wxai_friction.yaml",
+  "trossen_wxai_base_real_friction_grip": "tabletop_jenga_wxai_friction_grip.yaml",
 }
 PUSH_DZ_M = (0.002, 0.005, 0.010)
 LIFT_M = 0.05
 STEPS = dict(above=30, descend=50, close=70, lift_end=90, push_end=100, hold_end=170)
 
 
-def _task_file(tmp: Path, goal_time_s: float) -> Path:
-  data = json.loads((SIM / "configs" / "grasp" / "tasks" / "jenga" / "grasp_wxai.json").read_text())
-  data["action"]["gripper_goal_time_s"] = goal_time_s
-  data["domain_randomization"]["object_reset_yaw_range_deg"] = 0.0
-  out = tmp / "task.json"
-  out.write_text(json.dumps(data))
-  return out
-
-
-def _make_env(embodiment: str, task: Path, num_envs: int):
+def _make_env(embodiment: str, goal_time_s: float, num_envs: int):
   from mjlab.envs import ManagerBasedRlEnv
-  from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
+  from tabletop_sim.scene import PoseRandomizationConfig, load_grasp_configs
+  from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
-  cfg = make_grasp_env_cfg(SIM / "configs" / "grasp" / "scenes" / "jenga" / SCENES[embodiment], task, None, num_envs)
-  return ManagerBasedRlEnv(cfg, device=DEVICE)
+  configs = SIM / "configs"
+  scene, task = load_grasp_configs(
+    configs / "scenes" / "jenga" / SCENES[embodiment], configs / "grasp" / "tasks" / "jenga" / "grasp_wxai.yaml"
+  )
+  block = scene.manipulated
+  no_yaw = replace(block, pose_randomization=PoseRandomizationConfig(xy_radius=block.pose_randomization.xy_radius))
+  scene = replace(scene, objects=tuple(no_yaw if o is block else o for o in scene.objects))
+  task = replace(task, action=replace(task.action, gripper_goal_time_s=goal_time_s))
+  return ManagerBasedRlEnv(make_grasp_env_cfg_from_configs(scene, task, None, num_envs), device=DEVICE)
 
 
 def _quat_conj(q):
@@ -180,8 +179,8 @@ def scripted_grasp(env) -> dict:
   return out
 
 
-def throughput(embodiment: str, task: Path, num_envs: int, steps: int = 100) -> float:
-  env = _make_env(embodiment, task, num_envs)
+def throughput(embodiment: str, goal_time_s: float, num_envs: int, steps: int = 100) -> float:
+  env = _make_env(embodiment, goal_time_s, num_envs)
   try:
     env.reset()
     for _ in range(10):
@@ -225,18 +224,16 @@ def main() -> None:
   output = args.output or RESULTS_DIR / f"gripper_sim_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
   payload = {"experiment": "gripper_hold_push_sim", "gripper_goal_time_s": args.gripper_goal_time_s,
              "num_envs": args.num_envs, "push_dz_m": PUSH_DZ_M, "lift_m": LIFT_M, "results": {}}
-  with tempfile.TemporaryDirectory() as tmp:
-    task = _task_file(Path(tmp), args.gripper_goal_time_s)
-    for name in args.embodiments:
-      env = _make_env(name, task, args.num_envs)
-      try:
-        result = scripted_grasp(env)
-      finally:
-        env.close()
-      if args.throughput_envs:
-        result["env_steps_per_s"] = throughput(name, task, args.throughput_envs)
-      payload["results"][name] = result
-      _print(name, result)
+  for name in args.embodiments:
+    env = _make_env(name, args.gripper_goal_time_s, args.num_envs)
+    try:
+      result = scripted_grasp(env)
+    finally:
+      env.close()
+    if args.throughput_envs:
+      result["env_steps_per_s"] = throughput(name, args.gripper_goal_time_s, args.throughput_envs)
+    payload["results"][name] = result
+    _print(name, result)
   RESULTS_DIR.mkdir(parents=True, exist_ok=True)
   output.write_text(json.dumps(payload, indent=2) + "\n")
   print(f"\nSaved {output}")

@@ -1,5 +1,5 @@
 """The release observation and success check reproduce the release task's relative poses and
-box-symmetric goal (tabletop_sim.tasks.release.mdp.placement), both actor layouts are built,
+box-symmetric goal (tabletop_sim.tasks.common.mdp.symmetry), both actor layouts are built,
 the layout is read from a run's params/env.yaml, and the configured release checkpoint matches
 its layout.
 
@@ -34,31 +34,31 @@ def _quat(T):
 
 
 def test_relative_pose_and_closest_goal_match_the_sim():
-    placement = pytest.importorskip("tabletop_sim.tasks.release.mdp.placement")
-    from mjlab.utils.lab_api.math import quat_unique
+    symmetry = pytest.importorskip("tabletop_sim.tasks.common.mdp.symmetry")
+    from mjlab.utils.lab_api.math import quat_inv, quat_mul, quat_unique
 
     rng = np.random.default_rng(0)
     pose = ObjectPose(np.zeros(3), np.eye(3))
     for _ in range(200):
         T_from, T_to = _random_T(rng), _random_T(rng)
         ours = obs.relative_pose(T_from, T_to)
-        q = quat_unique(placement.relative_rotation(_quat(T_to), _quat(T_from)))[0].numpy()
+        q = quat_unique(quat_mul(_quat(T_to), quat_inv(_quat(T_from))))[0].numpy()
         assert np.allclose(ours[:3], T_to[:3, 3] - T_from[:3, 3])
         assert np.allclose(ours[3:], q, atol=1e-9) or np.allclose(ours[3:], -q, atol=1e-9)  # w = 0: either sign
 
-        sim = placement.closest_symmetric_quat(_quat(T_to).float(), _quat(T_from).float(), "box")[0].double()
+        sim = symmetry.closest_symmetric_quat(_quat(T_to).float(), _quat(T_from).float(), "box")[0].double()
         mine = _quat(closest_goal(T_to, T_from, pose))[0]
         assert min(float(torch.abs(sim - mine).max()), float(torch.abs(sim + mine).max())) < 1e-5
 
 
 def test_spin_z_goal_matches_the_sim():
-    placement = pytest.importorskip("tabletop_sim.tasks.release.mdp.placement")
+    symmetry = pytest.importorskip("tabletop_sim.tasks.common.mdp.symmetry")
 
     rng = np.random.default_rng(1)
     pose = ObjectPose(np.zeros(3), np.eye(3))
     for _ in range(200):
         T_goal, T_obj = _random_T(rng), _random_T(rng)
-        sim = placement.closest_symmetric_quat(_quat(T_goal).float(), _quat(T_obj).float(), "spin_z")[0].double()
+        sim = symmetry.closest_symmetric_quat(_quat(T_goal).float(), _quat(T_obj).float(), "spin_z")[0].double()
         mine = _quat(closest_goal(T_goal, T_obj, pose, "spin_z"))[0]
         assert min(float(torch.abs(sim - mine).max()), float(torch.abs(sim + mine).max())) < 1e-4
 

@@ -1,4 +1,4 @@
-"""Task files for the tests, derived from the one checked-in task (configs/grasp/tasks/jenga/grasp_wxai.json).
+"""Task files for the tests, derived from the one checked-in task (configs/grasp/tasks/jenga/grasp_wxai.yaml).
 
 The checked-in task has every option; the options that model the real loop are off.
 Each variant here is that file with a few values changed, written to a temp folder
@@ -13,10 +13,11 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
+from tabletop_sim.scene import read_config
 from tabletop_sim.tasks.grasp.env_cfg import CONFIGS_DIR, DEFAULT_TASK
 
-CUBE_SCENE = CONFIGS_DIR / "grasp" / "scenes" / "cube" / "tabletop_cube_wxai.json"
-JENGA_SCENE = CONFIGS_DIR / "grasp" / "scenes" / "jenga" / "tabletop_jenga_wxai.json"
+CUBE_SCENE = CONFIGS_DIR / "scenes" / "cube" / "tabletop_cube_wxai.yaml"
+JENGA_SCENE = CONFIGS_DIR / "scenes" / "jenga" / "tabletop_jenga_wxai.yaml"
 MASTER_TASK = DEFAULT_TASK
 
 _LATENCY = {
@@ -70,7 +71,7 @@ VARIANTS: dict[str, dict] = {
 
 def task_dict(name: str = "friction") -> dict:
   """The variant as a JSON dict (a fresh copy)."""
-  data = copy.deepcopy(json.loads(MASTER_TASK.read_text()))
+  data = copy.deepcopy(read_config(MASTER_TASK))
   for dotted, value in VARIANTS[name].items():
     node = data
     *parents, leaf = dotted.split(".")

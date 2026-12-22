@@ -37,7 +37,7 @@ def rotation_error_deg(env: ManagerBasedRlEnv, command_name: str, object_cfg: Sc
 
 
 def collided(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
-  """Use with ``reduce="max"``: 1 if a robot part touched the table or a relative object."""
+  """Use with ``reduce="max"``: 1 if a robot part touched the table or a reference object."""
   return (rewards.robot_collision(env, sensor_names) > 0).float()
 
 

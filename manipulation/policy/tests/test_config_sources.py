@@ -13,14 +13,14 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from manipulation.policy.config import ArmConfig  # noqa: E402
+from manipulation.policy.config import ArmConfig, read_sim_config  # noqa: E402
 from manipulation.policy.options.grasp.config import GraspConfig  # noqa: E402
 
 ARM = ArmConfig.load()
 GRASP_CONFIG = ARM.options["grasp"]
 REPO = Path(__file__).resolve().parents[3]
-SCENE = REPO / "sim/mujoco/configs/grasp/scenes/jenga/tabletop_jenga_wxai.json"
-TASK = REPO / "sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.json"
+SCENE = REPO / "sim/mujoco/configs/scenes/jenga/tabletop_jenga_wxai.yaml"
+TASK = REPO / "sim/mujoco/configs/grasp/tasks/jenga/grasp_wxai.yaml"
 
 
 def _run(tmp_path: Path, scene: bool = True, task: bool = True, source: bool = True) -> Path:
@@ -28,9 +28,9 @@ def _run(tmp_path: Path, scene: bool = True, task: bool = True, source: bool = T
     params = tmp_path / "run" / "params"
     params.mkdir(parents=True)
     if scene:
-        (params / "scene.json").write_bytes(SCENE.read_bytes())      # relative asset paths kept
+        (params / "scene.json").write_text(json.dumps(read_sim_config(SCENE)))      # relative asset paths kept
     if task:
-        saved = json.loads(TASK.read_text())
+        saved = read_sim_config(TASK)
         saved["timing"].update(control_hz=10.0, episode_steps=150)
         (params / "task.json").write_text(json.dumps(saved))
     if source:

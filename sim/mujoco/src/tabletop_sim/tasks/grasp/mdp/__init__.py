@@ -4,6 +4,7 @@ from tabletop_sim.tasks.grasp.mdp.events import (
   ResetObjectOnSupport,
   reset_object_from_pose_list,
   reset_object_xy_in_disk_with_yaw,
+  reset_unit_in_disk_with_yaw,
 )
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
   "observations",
   "reset_object_from_pose_list",
   "reset_object_xy_in_disk_with_yaw",
+  "reset_unit_in_disk_with_yaw",
   "rewards",
   "task_state",
 ]

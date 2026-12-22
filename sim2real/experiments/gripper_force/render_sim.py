@@ -42,8 +42,8 @@ from common.sim import apply_training_solver  # noqa: E402
 SIM = Path(__file__).resolve().parents[3] / "sim" / "mujoco"
 OUT_DIR = Path(__file__).resolve().parent / "videos"
 MODELS = (
-  ("Before: trossen_wxai_base_real_friction", "tabletop_jenga_wxai_friction.json"),
-  ("After: trossen_wxai_base_real_friction_grip", "tabletop_jenga_wxai_friction_grip.json"),
+  ("Before: trossen_wxai_base_real_friction", "tabletop_jenga_wxai_friction.yaml"),
+  ("After: trossen_wxai_base_real_friction_grip", "tabletop_jenga_wxai_friction_grip.yaml"),
 )
 BLOCK_XY = (-0.30, 0.0)
 GRASP_ABOVE_CENTRE_M = 0.011
@@ -58,8 +58,8 @@ def compile_scene(scene_name: str):
   from tabletop_sim.scene import load_scene_config
   from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg
 
-  scene_path = SIM / "configs" / "grasp" / "scenes" / "jenga" / scene_name
-  cfg = make_grasp_env_cfg(scene_path, SIM / "configs" / "grasp" / "tasks" / "jenga" / "grasp_wxai.json", None, 1)
+  scene_path = SIM / "configs" / "scenes" / "jenga" / scene_name
+  cfg = make_grasp_env_cfg(scene_path, SIM / "configs" / "grasp" / "tasks" / "jenga" / "grasp_wxai.yaml", None, 1)
   model = Scene(cfg.scene, "cpu").compile()
   emb = get_embodiment(load_scene_config(scene_path).robot.embodiment)
   apply_training_solver(model, emb, 0.002)

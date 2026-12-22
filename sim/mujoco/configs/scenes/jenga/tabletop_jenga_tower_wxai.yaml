@@ -1,0 +1,79 @@
+# An upright jenga block and the flat block it is stood on.
+
+scene_name: wxai_tabletop_jenga_tower
+
+# The arm. base_pose is world [x, y, z, qw, qx, qy, qz] (m).
+robot:
+  embodiment: trossen_wxai_base_real_friction_grip
+  action_space: ee_delta_pose_binary_gripper
+  base_pose: [-0.615, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+
+# Viewer and video camera, world frame (m).
+camera:
+  render_eye: [0.45, 0.5, 0.5]
+  render_target: [-0.2, 0.0, 0.2]
+
+# Floor height, world z (m).
+ground_altitude: -0.92
+
+# The static box the objects stand on.
+support_surface:
+  object: table
+manipulated_object: jenga
+
+# Transport and release goals are relative to this object (or object group).
+reference_object: base_block
+
+# Nominal poses are world [x, y, z, qw, qx, qy, qz] (m). size: full extents (m); mass: kg;
+# density: kg/m^3; friction: [sliding, torsional, rolling]; solref: [time constant s, damping ratio].
+objects:
+  - name: table
+    primitive: box
+    dynamic: false
+    size: [1.2, 1.2, 0.06]
+    color: [0.45, 0.28, 0.15, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.12, 0.0, -0.03, 1.0, 0.0, 0.0, 0.0]
+
+  - name: jenga
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/jenga/jenga.obj
+    texture_path: ../../../../../assets/jenga/jenga.png
+    # Box used for collisions instead of the mesh, full extents (m).
+    collision_size: [0.075, 0.015, 0.025]
+    density: 1000.0
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.76, 0.58, 0.36, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.25, 0.0, 0.0375, 0.5, 0.5, -0.5, 0.5]
+    # Local frame: 180 deg turns about x, y and z look the same.
+    symmetry: box
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 20.0
+
+  - name: base_block
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/jenga/jenga.obj
+    texture_path: ../../../../../assets/jenga/jenga.png
+    # Box used for collisions instead of the mesh, full extents (m).
+    collision_size: [0.075, 0.015, 0.025]
+    density: 1000.0
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.55, 0.4, 0.25, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.3, 0.15, 0.0075, 0.707106781, 0.707106781, 0.0, 0.0]
+    # Local frame: 180 deg turns about x, y and z look the same.
+    symmetry: box
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 30.0

@@ -1,8 +1,9 @@
 """Build the mjlab environment config for the grasp-lift-hold task from a scene
-JSON and a task JSON."""
+file and a task file."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from mjlab.envs import ManagerBasedRlEnvCfg
@@ -20,10 +21,10 @@ from tabletop_sim.scene import (
   ConfigError,
   SceneConfig,
   TaskConfig,
-  load_scene_config,
-  load_task_config,
+  load_grasp_configs,
   scene_entity_cfgs,
 )
+from tabletop_sim.scene.validation import validate_layout
 from tabletop_sim.tasks.common import env_cfg as common_cfg
 from tabletop_sim.tasks.common import mdp as common_mdp
 from tabletop_sim.tasks.common.env_cfg import (
@@ -37,8 +38,8 @@ from tabletop_sim.tasks.grasp import mdp
 
 COMMAND_NAME = "grasp"
 TABLE_CONTACT_SENSOR = "robot_table_contact"
-DEFAULT_SCENE = CONFIGS_DIR / "grasp" / "scenes" / "jenga" / "tabletop_jenga_wxai.json"
-DEFAULT_TASK = CONFIGS_DIR / "grasp" / "tasks" / "jenga" / "grasp_wxai.json"
+DEFAULT_SCENE = CONFIGS_DIR / "scenes" / "jenga" / "tabletop_jenga_wxai.yaml"
+DEFAULT_TASK = CONFIGS_DIR / "grasp" / "tasks" / "jenga" / "grasp_wxai.yaml"
 
 
 def hold_params(task: TaskConfig, ent: common_cfg.Entities) -> dict:
@@ -51,12 +52,12 @@ def hold_params(task: TaskConfig, ent: common_cfg.Entities) -> dict:
   }
 
 
-def compat_params(task: TaskConfig, ent: common_cfg.Entities) -> dict:
+def compat_params(task: TaskConfig, scene: SceneConfig, ent: common_cfg.Entities) -> dict:
   """Shared by the grasp_compatibility reward and its metrics."""
   return {
     "tcp_cfg": ent.tcp(),
     "object_cfg": ent.object(),
-    **common_mdp.grasp_compatibility.config_params(task.grasp_compatibility),
+    **common_mdp.grasp_compatibility.config_params(task.grasp_compatibility, scene),
   }
 
 
@@ -107,20 +108,33 @@ def _observations(
   }
 
 
-def _rewards(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, RewardTermCfg]:
+def _rewards(task: TaskConfig, scene: SceneConfig, ent: common_cfg.Entities) -> dict[str, RewardTermCfg]:
   r = mdp.rewards
   n = task.reward_normalization
   goal = lambda: {"command_name": COMMAND_NAME, "object_cfg": ent.object()}  # noqa: E731
+  # What draws the TCP in: a desired grasp when there is one, else the object itself. Never both.
+  if task.grasp_compatibility.enabled:
+    approach = {
+      "grasp_compatibility": RewardTermCfg(
+        func=common_mdp.grasp_compatibility.grasp_compatibility,
+        weight=task.grasp_compatibility.weight / n,
+        params=compat_params(task, scene, ent),
+      )
+    }
+  else:
+    approach = {
+      "reach": RewardTermCfg(
+        func=r.reach,
+        weight=task.w_reach / n,
+        params={
+          "tcp_cfg": ent.tcp(),
+          "object_cfg": ent.object(),
+          "scale": task.reach_scale,
+        },
+      )
+    }
   rewards = {
-    "reach": RewardTermCfg(
-      func=r.reach,
-      weight=task.w_reach / n,
-      params={
-        "tcp_cfg": ent.tcp(),
-        "object_cfg": ent.object(),
-        "scale": task.reach_scale,
-      },
-    ),
+    **approach,
     "grasp": RewardTermCfg(func=r.grasp, weight=task.w_grasp / n, params=ent.grasp_params(task)),
     "lift_target": RewardTermCfg(
       func=r.lift_target,
@@ -134,12 +148,6 @@ def _rewards(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, RewardTerm
     **common_cfg.gripper_switch_rewards(task),
     **common_cfg.smoothness_rewards(task, ent),
   }
-  if task.grasp_compatibility.enabled:
-    rewards["grasp_compatibility"] = RewardTermCfg(
-      func=common_mdp.grasp_compatibility.grasp_compatibility,
-      weight=task.grasp_compatibility.weight / n,
-      params=compat_params(task, ent),
-    )
   if task.w_table_contact != 0:
     rewards["table_contact"] = RewardTermCfg(
       func=common_mdp.rewards.table_contact,
@@ -149,7 +157,7 @@ def _rewards(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, RewardTerm
   return rewards
 
 
-def _metrics(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, MetricsTermCfg]:
+def _metrics(task: TaskConfig, scene: SceneConfig, ent: common_cfg.Entities) -> dict[str, MetricsTermCfg]:
   m = mdp.metrics
   metrics = {
     # Per-env sum of the unweighted stable_hold reward / that env's own step
@@ -181,7 +189,7 @@ def _metrics(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, MetricsTer
     # grasp only over grasped-and-lifted steps (see GraspedLiftedPoseError).
     metrics["grasp_compatibility"] = MetricsTermCfg(
       func=common_mdp.grasp_compatibility.grasp_compatibility,
-      params=compat_params(task, ent),
+      params=compat_params(task, scene, ent),
       reduce="mean",
     )
     for name, quantity in (("grasp_position_error", "position_cm"), ("grasp_orientation_error", "orientation_deg")):
@@ -189,7 +197,7 @@ def _metrics(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, MetricsTer
         func=m.GraspedLiftedPoseError,
         params={
           "quantity": quantity,
-          **compat_params(task, ent),
+          **compat_params(task, scene, ent),
           **ent.grasp_params(task),
           "command_name": COMMAND_NAME,
           "lift_threshold": task.lift_threshold,
@@ -215,6 +223,60 @@ def _metrics(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, MetricsTer
   return metrics
 
 
+def placement_events(scene: SceneConfig, task: TaskConfig) -> dict[str, EventTermCfg]:
+  """Reset events that place the scene's objects (after ``reset_scene_to_default`` put each at
+  its nominal pose): the manipulated object, then every other object or group that is
+  randomized or has several start poses."""
+  obj = scene.manipulated
+  sizes = task.domain_randomization.object_size_variants
+  placement = {
+    "entity_name": obj.name,
+    "radius": obj.pose_randomization.xy_radius,
+    "yaw_range_deg": obj.pose_randomization.yaw_range_deg,
+  }
+  events: dict[str, EventTermCfg] = {}
+  if sizes.enabled:
+    if obj.primitive != "mesh":
+      raise ConfigError(
+        f"domain_randomization.object_size_variants needs a mesh manipulated object, "
+        f"got {obj.name!r} ({obj.primitive})"
+      )
+    if scene.support_surface is None:
+      raise ConfigError(
+        "domain_randomization.object_size_variants needs the scene's 'support_surface'"
+      )
+    events[f"reset_{obj.name}_xy"] = EventTermCfg(
+      func=mdp.ResetObjectOnSupport,
+      mode="reset",
+      params={**placement, "support_height": scene.support_height(), "clearance": sizes.clearance},
+    )
+  else:
+    events[f"reset_{obj.name}_xy"] = EventTermCfg(
+      func=mdp.reset_object_xy_in_disk_with_yaw, mode="reset", params=placement
+    )
+  for unit in scene.placement_units:
+    if unit.name == obj.name:
+      continue
+    if unit.pose_randomization.enabled:
+      events[f"reset_{unit.name}_pose"] = EventTermCfg(
+        func=mdp.reset_unit_in_disk_with_yaw,
+        mode="reset",
+        params={
+          "entity_names": unit.members,
+          "frame_position": unit.nominal_pose[:3],
+          "radius": unit.pose_randomization.xy_radius,
+          "yaw_range_deg": unit.pose_randomization.yaw_range_deg,
+        },
+      )
+    elif unit.name == unit.members[0] and len(scene.object(unit.name).initial_poses) > 1:
+      events[f"reset_{unit.name}_pose"] = EventTermCfg(
+        func=mdp.reset_object_from_pose_list,
+        mode="reset",
+        params={"entity_name": unit.name, "poses": scene.object(unit.name).initial_poses},
+      )
+  return events
+
+
 def _table_contact_sensor(
   scene: SceneConfig, emb: EmbodimentCfg, task: TaskConfig
 ) -> ContactSensorCfg:
@@ -232,6 +294,11 @@ def make_grasp_env_cfg_from_configs(
   action_space: str | None = None,
   num_envs: int = 1,
 ) -> ManagerBasedRlEnvCfg:
+  sizes = task.domain_randomization.object_size_variants
+  validate_layout(scene, max(sizes.scales) if sizes.enabled else 1.0)
+  task = replace(
+    task, grasp_compatibility=task.grasp_compatibility.resolve_target(scene.manipulated_object)
+  )
   emb = get_embodiment(scene.robot.embodiment)
   action_space = action_space or scene.robot.action_space
   timing = task.timing
@@ -242,48 +309,14 @@ def make_grasp_env_cfg_from_configs(
   events: dict[str, EventTermCfg] = {
     "reset_scene_to_default": EventTermCfg(func=reset_scene_to_default, mode="reset"),
   }
-  placement = {
-    "entity_name": obj.name,
-    "radius": dr.object_reset_radius,
-    "yaw_range_deg": dr.object_reset_yaw_range_deg,
-  }
-  if size_variants.enabled:
-    if obj.primitive != "mesh":
-      raise ConfigError(
-        f"domain_randomization.object_size_variants needs a mesh manipulated object, "
-        f"got {obj.name!r} ({obj.primitive})"
-      )
-    if scene.support_surface is None:
-      raise ConfigError(
-        "domain_randomization.object_size_variants needs the scene's 'support_surface'"
-      )
-    events[f"reset_{obj.name}_xy"] = EventTermCfg(
-      func=mdp.ResetObjectOnSupport,
-      mode="reset",
-      params={
-        **placement,
-        "support_height": scene.support_height(),
-        "clearance": size_variants.clearance,
-      },
-    )
-  else:
-    events[f"reset_{obj.name}_xy"] = EventTermCfg(
-      func=mdp.reset_object_xy_in_disk_with_yaw, mode="reset", params=placement
-    )
-  for o in scene.objects:
-    if o.name != obj.name and len(o.initial_poses) > 1:
-      events[f"reset_{o.name}_pose"] = EventTermCfg(
-        func=mdp.reset_object_from_pose_list,
-        mode="reset",
-        params={"entity_name": o.name, "poses": o.initial_poses},
-      )
+  events |= placement_events(scene, task)
   events |= common_cfg.arm_randomization_events(emb, dr)
   friction = dr.friction
   pair_groups = common_cfg.friction_pair_groups(scene, emb, friction)
   events |= common_cfg.pair_friction_events(obj.name, pair_groups, friction)
 
   ent = common_cfg.Entities(emb, obj.name)
-  metrics = _metrics(task, ent)
+  metrics = _metrics(task, scene, ent)
   goal = mdp.GraspGoalCommandCfg(
     object_name=obj.name, target_lift_height=task.target_lift_height, debug_vis=True
   )
@@ -323,7 +356,7 @@ def make_grasp_env_cfg_from_configs(
     actions=common_cfg.make_actions(emb, action_space, task),
     commands=commands,
     events=events,
-    rewards=_rewards(task, ent),
+    rewards=_rewards(task, scene, ent),
     terminations=common_cfg.base_terminations(),
     curriculum={**common_cfg.difficulty_curriculum(task, metrics), **common_cfg.termination_counts()},
     metrics=metrics,
@@ -343,5 +376,5 @@ def make_grasp_env_cfg(
   num_envs: int = 1,
 ) -> ManagerBasedRlEnvCfg:
   return make_grasp_env_cfg_from_configs(
-    load_scene_config(scene_path), load_task_config(task_path), action_space, num_envs
+    *load_grasp_configs(scene_path, task_path), action_space, num_envs
   )

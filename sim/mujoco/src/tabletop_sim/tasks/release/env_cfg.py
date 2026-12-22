@@ -1,5 +1,5 @@
-"""Build the mjlab environment config for the release task from a scene JSON
-and a release task JSON. The building blocks it shares with grasp (actions,
+"""Build the mjlab environment config for the release task from a scene file
+and a release task file. The building blocks it shares with grasp (actions,
 entities, sensors, friction pairs, pose noise, viewer, curriculum) are in
 ``tasks/common``."""
 
@@ -23,6 +23,7 @@ from tabletop_sim import CONFIGS_DIR
 from tabletop_sim.embodiments import build_entity_cfg, get_embodiment
 from tabletop_sim.scene import SceneConfig, load_scene_config, scene_entity_cfgs
 from tabletop_sim.scene.builder import ContactPairGroup, scene_pair_geoms
+from tabletop_sim.scene.validation import validate_layout
 from tabletop_sim.scene.release_config import ReleaseTaskConfig, load_release_task_config
 from tabletop_sim.tasks.common import env_cfg as common_cfg
 from tabletop_sim.tasks.common import mdp as common_mdp
@@ -38,36 +39,39 @@ from tabletop_sim.tasks.release import mdp, starts
 COMMAND_NAME = "release_goal"
 GOAL_PERCEPTION_NAME = "goal_perception"
 SUPPORT_PAIRS = "support_object"
-DEFAULT_SCENE = CONFIGS_DIR / "release" / "scenes" / "jenga" / "tabletop_jenga_tower_wxai.json"
-DEFAULT_TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.json"
+DEFAULT_SCENE = CONFIGS_DIR / "scenes" / "tape" / "tabletop_tape_box_ruler_wxai.yaml"
+DEFAULT_TASK = CONFIGS_DIR / "release" / "tasks" / "tape" / "release_tape.yaml"
 
 
 def contact_sensor_name(target: str) -> str:
   return f"robot_{target}_contact"
 
 
-def collision_targets(scene: SceneConfig, task: ReleaseTaskConfig) -> tuple[str, ...]:
-  """What the robot is penalized for touching: the support surface and the relative objects."""
+def reference_members(scene: SceneConfig) -> tuple[str, ...]:
+  """The objects the goal is relative to (one, or a group's members)."""
+  assert scene.reference is not None
+  return scene.reference.members
+
+
+def collision_targets(scene: SceneConfig) -> tuple[str, ...]:
+  """What the robot is penalized for touching: the support surface and the reference objects."""
   support = scene.support_surface
   surface = (support.object,) if support is not None and support.object is not None else ()
-  return (*surface, *task.relative_placement.object_names)
-
-
-def contact_targets(scene: SceneConfig, task: ReleaseTaskConfig) -> tuple[str, ...]:
-  """Every object with a robot contact sensor (the collision targets)."""
-  return collision_targets(scene, task)
+  return (*surface, *reference_members(scene))
 
 
 def _support_pair_group(scene: SceneConfig, task: ReleaseTaskConfig) -> ContactPairGroup:
-  names = task.relative_placement.object_names
+  names = reference_members(scene)
   partners = tuple(g for o in scene.objects if o.name in names for g in scene_pair_geoms(o))
   return ContactPairGroup(SUPPORT_PAIRS, partners, task.domain_randomization.friction.support_object)
 
 
-def _observations(task: ReleaseTaskConfig, ent: common_cfg.Entities) -> dict[str, ObservationGroupCfg]:
+def _observations(
+  task: ReleaseTaskConfig, scene: SceneConfig, ent: common_cfg.Entities
+) -> dict[str, ObservationGroupCfg]:
   obs, common_obs = mdp.observations, common_mdp.observations
-  supports = task.relative_placement.object_names
-  symmetry = task.relative_placement.goal_symmetry
+  supports = reference_members(scene)
+  symmetry = scene.manipulated.symmetry
 
   def terms(critic: bool) -> dict[str, ObservationTermCfg]:
     t = common_cfg.robot_observation_terms(ent)
@@ -136,10 +140,10 @@ def _released_params(task: ReleaseTaskConfig, ent: common_cfg.Entities, scaled: 
   }
 
 
-def _rewards(task: ReleaseTaskConfig, ent: common_cfg.Entities, collision: tuple[str, ...]) -> dict:
+def _rewards(task: ReleaseTaskConfig, scene: SceneConfig, ent: common_cfg.Entities) -> dict:
   r = mdp.rewards
   n = task.reward_normalization
-  supports = task.relative_placement.object_names
+  supports, collision = reference_members(scene), collision_targets(scene)
   return {
     "place": RewardTermCfg(
       func=r.place,
@@ -185,7 +189,9 @@ def _rewards(task: ReleaseTaskConfig, ent: common_cfg.Entities, collision: tuple
   }
 
 
-def _terminations(task: ReleaseTaskConfig, ent: common_cfg.Entities) -> dict[str, TerminationTermCfg]:
+def _terminations(
+  task: ReleaseTaskConfig, scene: SceneConfig, ent: common_cfg.Entities
+) -> dict[str, TerminationTermCfg]:
   t = mdp.terminations
   return {
     **common_cfg.base_terminations(),
@@ -202,7 +208,7 @@ def _terminations(task: ReleaseTaskConfig, ent: common_cfg.Entities) -> dict[str
       func=t.support_toppled,
       params={
         "command_name": COMMAND_NAME,
-        "support_names": task.relative_placement.object_names,
+        "support_names": reference_members(scene),
         "tilt_deg": task.topple_tilt_deg,
         "displacement_m": task.topple_displacement_m,
       },
@@ -210,11 +216,11 @@ def _terminations(task: ReleaseTaskConfig, ent: common_cfg.Entities) -> dict[str
   }
 
 
-def _metrics(task: ReleaseTaskConfig, ent: common_cfg.Entities, collision: tuple[str, ...]) -> dict:
+def _metrics(task: ReleaseTaskConfig, scene: SceneConfig, ent: common_cfg.Entities) -> dict:
   m = mdp.metrics
   goal = lambda: {"command_name": COMMAND_NAME, "object_cfg": ent.object()}  # noqa: E731
   tol = {"pos_tol": task.release_pos_tol, "rot_tol_deg": task.release_rot_tol_deg}
-  terms = _terminations(task, ent)
+  terms = _terminations(task, scene, ent)
   metrics = {
     # Curriculum default: released steps / max episode length.
     "released_frac": MetricsTermCfg(
@@ -232,17 +238,17 @@ def _metrics(task: ReleaseTaskConfig, ent: common_cfg.Entities, collision: tuple
     "toppled": MetricsTermCfg(
       func=m.support_toppled_metric, params=terms["support_toppled"].params, reduce="max"
     ),
-    # 1 for an episode in which a robot part touched the table or a relative object ...
+    # 1 for an episode in which a robot part touched the table or a reference object ...
     "collided": MetricsTermCfg(
       func=m.collided,
-      params={"sensor_names": tuple(contact_sensor_name(c) for c in collision)},
+      params={"sensor_names": tuple(contact_sensor_name(c) for c in collision_targets(scene))},
       reduce="max",
     ),
-    # ... and the relative objects alone.
+    # ... and the reference objects alone.
     "touched_relative": MetricsTermCfg(
       func=m.collided,
       params={
-        "sensor_names": tuple(contact_sensor_name(c) for c in task.relative_placement.object_names)
+        "sensor_names": tuple(contact_sensor_name(c) for c in reference_members(scene))
       },
       reduce="max",
     ),
@@ -266,19 +272,20 @@ def make_release_env_cfg_from_configs(
   num_envs: int = 1,
   check_dataset: bool = True,
 ) -> ManagerBasedRlEnvCfg:
-  task.validate_scene(scene)
+  reference = task.validate_scene(scene)
+  sizes = task.domain_randomization.object_size_variants
+  validate_layout(scene, max(sizes.scales) if sizes.enabled else 1.0)
   dataset = task.start.dataset
   if dataset is None:
     raise ValueError("task.start.dataset is not set; generate one with scripts/generate_release_starts.py")
   if check_dataset:
-    starts.check_meta(task, starts.read_meta(dataset), scene.scene_name)
+    starts.check_meta(task, scene, starts.read_meta(dataset))
   emb = get_embodiment(scene.robot.embodiment)
   action_space = action_space or scene.robot.action_space
   timing = task.timing
   obj = scene.manipulated
-  supports = task.relative_placement.object_names
+  supports = reference.members
   dr = task.domain_randomization
-  sizes = dr.object_size_variants
   if sizes.enabled and obj.primitive != "mesh":
     raise ValueError("domain_randomization.object_size_variants needs a mesh manipulated object")
 
@@ -290,11 +297,21 @@ def make_release_env_cfg_from_configs(
       params={"dataset": str(dataset), "object_name": obj.name, "support_names": supports},
     ),
   }
-  events |= common_cfg.arm_randomization_events(emb, dr)
+  # The arm and grip physics of the start, drawn from the ranges in task.domain_randomization
+  # when it was generated; scaled by the curriculum difficulty as a fresh draw would be.
+  events["restore_arm_physics"] = EventTermCfg(
+    func=common_mdp.physics_state.RestoreArmPhysics,
+    mode="reset",
+    params={"source": mdp.recorded_physics},
+  )
   friction = dr.friction
   pair_groups = common_cfg.friction_pair_groups(scene, emb, friction)
-  events |= common_cfg.pair_friction_events(obj.name, pair_groups, friction)
   if pair_groups:
+    events["restore_pair_friction"] = EventTermCfg(
+      func=common_mdp.physics_state.RestorePairFriction,
+      mode="reset",
+      params={"source": mdp.recorded_physics, "object_name": obj.name},
+    )
     support_pairs = _support_pair_group(scene, task)
     pair_groups = (*pair_groups, support_pairs)
     events["randomize_support_pair_friction"] = EventTermCfg(
@@ -309,13 +326,12 @@ def make_release_env_cfg_from_configs(
     )
 
   ent = common_cfg.Entities(emb, obj.name)
-  collision = collision_targets(scene, task)
-  metrics = _metrics(task, ent, collision)
+  metrics = _metrics(task, scene, ent)
 
   sensors: tuple[SensorCfg, ...] = common_cfg.finger_sensors(emb, obj.name)
   sensors += tuple(
     common_cfg.robot_contact_sensor(contact_sensor_name(c), emb, c, timing.decimation)
-    for c in contact_targets(scene, task)
+    for c in collision_targets(scene)
   )
   delay_substeps = task.object_pose_delay_substeps
   if delay_substeps > 0:
@@ -328,7 +344,7 @@ def make_release_env_cfg_from_configs(
   # Order matters: the perceived goal reads this reset's clean goal.
   commands: dict[str, CommandTermCfg] = {
     COMMAND_NAME: mdp.ReleaseGoalCommandCfg(
-      support_names=supports, symmetry=task.relative_placement.goal_symmetry, debug_vis=True
+      support_names=supports, symmetry=obj.symmetry, debug_vis=True
     ),
     GOAL_PERCEPTION_NAME: mdp.PerceivedGoalCfg(
       goal_command_name=COMMAND_NAME, noise=common_cfg.pose_noise(task.goal_pose_noise)
@@ -362,12 +378,12 @@ def make_release_env_cfg_from_configs(
       entities=scene_entity_cfgs(scene, build_entity_cfg(emb, name_finger_geoms=friction.enabled), sizes, pair_groups),
       sensors=sensors,
     ),
-    observations=_observations(task, ent),
+    observations=_observations(task, scene, ent),
     actions=actions,
     commands=commands,
     events=events,
-    rewards=_rewards(task, ent, collision),
-    terminations=_terminations(task, ent),
+    rewards=_rewards(task, scene, ent),
+    terminations=_terminations(task, scene, ent),
     curriculum={**common_cfg.difficulty_curriculum(task, metrics), **common_cfg.termination_counts()},  # type: ignore[arg-type]
     metrics=metrics,
     viewer=common_cfg.viewer(scene.camera),

@@ -9,7 +9,8 @@ and why the start-state transport loses about half its attempts. Results are fro
 2026-11-27.
 
 Code: `sim/mujoco/src/tabletop_sim/tasks/release/`, task schema in `scene/release_config.py`,
-start states from `scripts/generate_release_starts.py`. Configs: `configs/release/{scenes,tasks}/<object>/`.
+start states from `scripts/generate_release_starts.py`. Configs: `configs/scenes/<object>/` and
+`configs/release/tasks/<object>/`.
 
 **Changed on 2026-12-17 (grasp and release unified).** The text below describes the tasks as they
 were trained. On main now:
@@ -18,9 +19,15 @@ were trained. On main now:
   (`release_scale_by_stillness`, `release_scale_by_closeness`, `release_stillness_curriculum`,
   `smoothness_curriculum`) are gone, and release needs `curriculum.enabled`.
 - `w_arm_speed`, `arm_speed_threshold` and `w_release_moving` are removed.
-- Of the jenga tasks only `release_tower_wxai.json` and `release_bridge_wide_10hz_ramp_wxai.json`
+- Of the jenga tasks only `release_tower_wxai.yaml` and `release_bridge_wide_10hz_ramp_wxai.yaml`
   remain. The deleted `release_bridge_*` files and the code for all of the above are on branch
   `pre-grasp-release-unification`.
+
+**Changed on 2026-12-22 (motion planning).** The start generator, the scripted transport, the anchor
+and `ball_cap`/`offset` arrivals described below are gone. Scenes hold the objects' placement and
+symmetry, goals are relative to a reference object, and cuRobo carries the held object to a
+perturbed transport goal. See `docs/grasp_planning.md`, with a table of what replaced what. The
+measurements below are of the old generator.
 
 ## How the release task works
 
@@ -105,7 +112,7 @@ points away from the base, did not fix it.
 ## The tower goal, to test the pipeline
 
 To test the whole pipeline with the existing grasp, the goal was changed to a **tower**: the held
-upright block stood on the centre of a block lying flat (`release_tower_wxai.json`). That keeps
+upright block stood on the centre of a block lying flat (`release_tower_wxai.yaml`). That keeps
 the grasp orientation, so the tool stays about 30 deg from vertical.
 
 **Run 1 (`release_tower`, MuJoCo's default soft contact).** This plateaued at about 32% of steps
@@ -158,10 +165,10 @@ So 5,000–20,000 rows are enough. The bridge datasets use 20,000.
 Picked from above with the tool pointing down, a block lying flat stays flat in the hand. Tool-down
 poses at bridge height are reachable (table above).
 
-- **Grasp scene:** `tabletop_jenga_flat_wxai_friction_grip_base8mm.json`. This is the `base8mm`
+- **Grasp scene:** `tabletop_jenga_flat_wxai_friction_grip_base8mm.yaml`. This is the `base8mm`
   scene with the block lying on its broad face (75 × 25 mm down, 15 mm tall) and the long axis along
   world y.
-- **Grasp task:** `grasp_wxai_grip_interp_table_contact.json`. This is `grasp_wxai_grip_interp.json`
+- **Grasp task:** `grasp_wxai_grip_interp_table_contact.yaml`. This is `grasp_wxai_grip_interp.yaml`
   with `w_table_contact: -1`. The TCP is at the fingertips and the pads cover their last 14.6 mm,
   so gripping a 15 mm-tall block puts the fingertips at or just above the table.
 - **Run:** `grasp_jenga_flat/2026-11-27_09-58-52`. In sim it holds the block at the end of 94% of
@@ -612,7 +619,7 @@ for 1 s: current 2.3 mm; friction ×0.5, 15.3 mm; friction 0, 17.1 mm; goal inte
 moves −2.6 mm per 50 ms down and +1.5 mm up (sim −1.0 / +0.3), against 10 mm commanded. Not
 fixed; candidates are a higher IK orientation weight and keeping the goal across steps.
 
-### `release_bridge_wide_10hz_ramp_wxai.json`: closeness first, stillness by curriculum
+### `release_bridge_wide_10hz_ramp_wxai.yaml`: closeness first, stillness by curriculum
 
 The close task (with `w_released` 5, `place` 30 and 2) plus:
 - `release_stillness_curriculum`: each opening's score is closeness × (1 − d × (1 − stillness)),
@@ -635,7 +642,7 @@ The close task (with `w_released` 5, `place` 30 and 2) plus:
 
 ## Open items
 
-- Train `release_bridge_wide_10hz_ramp_wxai.json` (16 steps per iteration, `gamma` 0.98,
+- Train `release_bridge_wide_10hz_ramp_wxai.yaml` (16 steps per iteration, `gamma` 0.98,
   `lam` 0.9); check that the block is lowered before the fingers open, and compare
   `released_frac`, `release_quality`, `gripper_switches` and the shake measures above.
 - Recheck the small-action response: in `round2` the policy moved the TCP about 10 mm per 0.1 s

@@ -1,5 +1,6 @@
-"""Release reset events: restore a start state from the dataset, and randomize
-the friction of the object-support contact pairs."""
+"""Release reset events: restore a start state from the dataset (the physics it was made with
+goes through ``common/mdp/physics_state.py``), and randomize the friction of the
+object-reference contact pairs."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from mjlab.envs.mdp.events import resolve_env_ids
 from mjlab.managers.event_manager import requires_model_fields
 from mjlab.managers.manager_base import ManagerTermBase
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from tabletop_sim.tasks.common.mdp import curriculum, object_size
+from tabletop_sim.tasks.common.mdp import curriculum, object_size, physics_state
 from tabletop_sim.tasks.common.mdp.events import difficulty_scale_bounds
 from tabletop_sim.tasks.release.starts import ReleaseStarts
 
@@ -33,10 +34,17 @@ def current_rows(env: ManagerBasedRlEnv) -> tuple[ReleaseStarts, torch.Tensor]:
   return value
 
 
+def recorded_physics(env: ManagerBasedRlEnv, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+  """The physics multipliers recorded with the envs' restored rows (a ``source`` for the
+  ``physics_state`` restore events, which must run after :class:`RestoreReleaseStart`)."""
+  starts, rows = current_rows(env)
+  return {k: starts.tensors[k][rows[env_ids]] for k in physics_state.KEYS}
+
+
 class RestoreReleaseStart(ManagerTermBase):
   """Write a random dataset row, recorded at the env's size variant, into the
-  robot (every joint's position and velocity), the manipulated object and
-  each relative object. Runs after ``reset_scene_to_default``; the goal
+  robot (every joint's position, velocity and position target), the manipulated object and
+  each reference object. Runs after ``reset_scene_to_default``; the goal
   command reads the chosen row through :func:`current_rows`."""
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv):
@@ -50,7 +58,7 @@ class RestoreReleaseStart(ManagerTermBase):
       )
     if tuple(p["support_names"]) != self.starts.support_names:
       raise ValueError(
-        f"dataset relative objects {self.starts.support_names} differ from {tuple(p['support_names'])}"
+        f"dataset reference objects {self.starts.support_names} differ from {tuple(p['support_names'])}"
       )
     scales = object_size.assigned_scale(env, p["object_name"])
     self._first, self._count = self.starts.rows_for_scales(scales)
@@ -76,6 +84,7 @@ class RestoreReleaseStart(ManagerTermBase):
 
     robot: Entity = env.scene["robot"]
     robot.write_joint_state_to_sim(t["robot_joint_pos"][rows], t["robot_joint_vel"][rows], env_ids=env_ids)
+    robot.set_joint_position_target(t["robot_joint_pos_target"][rows], env_ids=env_ids)
 
     state = t["object_root_state"][rows].clone()
     state[:, :3] += origins
@@ -83,7 +92,11 @@ class RestoreReleaseStart(ManagerTermBase):
     for k, name in enumerate(support_names):
       state = t["support_root_state"][rows, k].clone()
       state[:, :3] += origins
-      env.scene[name].write_root_state_to_sim(state, env_ids=env_ids)
+      support: Entity = env.scene[name]
+      if support.is_fixed_base:
+        support.write_mocap_pose_to_sim(state[:, :7], env_ids=env_ids)
+      else:
+        support.write_root_state_to_sim(state, env_ids=env_ids)
 
 
 @requires_model_fields("pair_friction")

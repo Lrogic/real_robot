@@ -1,10 +1,10 @@
 """Grasp compatibility: a dense reward for a desired TCP pose relative to the manipulated
 object (``task.grasp_compatibility``, schema in ``scene/config.py::GraspCompatibilityConfig``).
 
-Object-agnostic: the target pose, the object's symmetry and its canonical orientation all come
-from the task config. Ground-truth sim poses, in the robot base frame:
+Object-agnostic: the target pose comes from the task config, the object's symmetry and nominal
+(canonical) orientation from the scene. Ground-truth sim poses, in the robot base frame:
 
-  R_c   = the object's symmetric copy closest to the canonical orientation
+  R_c   = the object's symmetric copy closest to its nominal orientation
   p_rel = R_c^T (p_tcp - p_obj),  q_rel = R_c^-1 q_tcp
   e_p   = |p_rel - s p*|          (s: the env's size variant scale)
   e_R   = 2 acos(clamp(|<q_rel, q*>|, 0, 1))   (computed as 2 atan2(|v|, |w|), see quat_angle)
@@ -30,11 +30,11 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, quat_inv, quat_mul, quat_unique, subtract_frame_transforms
 from tabletop_sim.tasks.common.mdp import object_size
 from tabletop_sim.tasks.common.mdp import task_state as common_state
-from tabletop_sim.tasks.common.mdp.symmetry import closest_symmetric_quat
+from tabletop_sim.tasks.common.mdp.symmetry import adjusted_quat
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
-  from tabletop_sim.scene.config import GraspCompatibilityConfig
+  from tabletop_sim.scene.config import GraspCompatibilityConfig, SceneConfig
 
 
 class CompatibilityTerms(NamedTuple):
@@ -97,7 +97,7 @@ def compatibility_terms(
   target_q = target_quaternion.expand(n, 4)
   target_q = target_q / torch.linalg.norm(target_q, dim=-1, keepdim=True).clamp_min(1e-12)
 
-  corrected = closest_symmetric_quat(obj_quat, canonical, symmetry)
+  corrected = adjusted_quat(obj_quat, canonical, symmetry)
   p_rel = quat_apply_inverse(corrected, tcp_pos - obj_pos)
   q_rel = quat_unique(quat_mul(quat_inv(corrected), tcp_quat))
 
@@ -109,11 +109,16 @@ def compatibility_terms(
   return CompatibilityTerms(reward, r_pos, r_rot, e_p, e_r)
 
 
-def config_params(cfg: GraspCompatibilityConfig) -> dict:
-  """The term parameters from the task config (plain tuples and floats)."""
+def config_params(cfg: GraspCompatibilityConfig, scene: SceneConfig) -> dict:
+  """The term parameters (plain tuples and floats) from the task's block, with its target
+  resolved, and the scene's manipulated object."""
+  obj = scene.manipulated
+  assert cfg.target_position is not None and cfg.target_quaternion is not None
+  base = torch.tensor([scene.robot.base_pose[3:]], dtype=torch.float64)
+  nominal = torch.tensor([obj.nominal_pose[3:]], dtype=torch.float64)
   return {
-    "symmetry": cfg.symmetry,
-    "canonical_quat": tuple(cfg.canonical_quat),
+    "symmetry": obj.symmetry,
+    "canonical_quat": tuple(quat_unique(quat_mul(quat_inv(base), nominal))[0].tolist()),
     "target_position": tuple(cfg.target_position),
     "target_quaternion": tuple(cfg.target_quaternion),
     "fine_position_scale": cfg.fine_position_scale,

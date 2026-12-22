@@ -2,23 +2,25 @@
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from tabletop_sim import CONFIGS_DIR
-from tabletop_sim.scene import ConfigError, load_scene_config
+from tabletop_sim.scene import ConfigError, load_scene_config, read_config
 from tabletop_sim.scene.release_config import ReleaseTaskConfig, load_release_task_config
 from tabletop_sim.tasks.release import starts
 
-RELEASE = CONFIGS_DIR / "release"
-TASKS = sorted((RELEASE / "tasks").glob("*/*.json"))
-JENGA_TASKS = RELEASE / "tasks" / "jenga"
-JENGA_SCENES = RELEASE / "scenes" / "jenga"
-TOWER_TASK = JENGA_TASKS / "release_tower_wxai.json"
-TOWER_SCENE = JENGA_SCENES / "tabletop_jenga_tower_wxai.json"
-BRIDGE_TASK = JENGA_TASKS / "release_bridge_wide_10hz_ramp_wxai.json"
-BRIDGE_SCENE = JENGA_SCENES / "tabletop_jenga_bridge_wxai.json"
+TASKS = sorted((CONFIGS_DIR / "release" / "tasks").glob("*/*.yaml"))
+SCENES = CONFIGS_DIR / "scenes"
+TAPE_TASK = CONFIGS_DIR / "release" / "tasks" / "tape" / "release_tape.yaml"
+TAPE_SCENE = SCENES / "tape" / "tabletop_tape_box_ruler_wxai.yaml"
+TOWER_TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_tower_wxai.yaml"
+TOWER_SCENE = SCENES / "jenga" / "tabletop_jenga_tower_wxai.yaml"
+BRIDGE_TASK = CONFIGS_DIR / "release" / "tasks" / "jenga" / "release_bridge_wide_10hz_ramp_wxai.yaml"
+BRIDGE_SCENE = SCENES / "jenga" / "tabletop_jenga_bridge_wxai.yaml"
+PAIRS = [(TAPE_TASK, TAPE_SCENE), (TOWER_TASK, TOWER_SCENE), (BRIDGE_TASK, BRIDGE_SCENE)]
 
 
 def _load(tmp_path: Path, data: dict) -> ReleaseTaskConfig:
@@ -27,14 +29,14 @@ def _load(tmp_path: Path, data: dict) -> ReleaseTaskConfig:
   return load_release_task_config(path)
 
 
-def _tower() -> dict:
-  return json.loads(TOWER_TASK.read_text())
+def _tape() -> dict:
+  return read_config(TAPE_TASK)
 
 
 def _keys(d: dict, prefix: str = "") -> set[str]:
   out = set()
   for k, v in d.items():
-    if isinstance(v, dict) and k != "objects":
+    if isinstance(v, dict):
       out |= _keys(v, f"{prefix}{k}.")
     else:
       out.add(prefix + k)
@@ -43,20 +45,17 @@ def _keys(d: dict, prefix: str = "") -> set[str]:
 
 @pytest.mark.parametrize("task_path", TASKS, ids=lambda p: p.name)
 def test_checked_in_tasks_list_every_option(task_path):
-  """Every release task file writes out every option (as grasp_wxai.json does)."""
+  """Every release task file writes out every option (as grasp_wxai.yaml does)."""
   from dataclasses import asdict
 
-  written = json.loads(task_path.read_text())
+  written = read_config(task_path)
   cfg = asdict(load_release_task_config(task_path))
-  cfg["relative_placement"]["objects"] = dict(cfg["relative_placement"]["objects"])
   # The shared size-variant config keeps a clearance field that release rejects.
   del cfg["domain_randomization"]["object_size_variants"]["clearance"]
   assert _keys(written) == _keys(cfg)
 
 
-@pytest.mark.parametrize(
-  ("task_path", "scene_path"), [(TOWER_TASK, TOWER_SCENE), (BRIDGE_TASK, BRIDGE_SCENE)]
-)
+@pytest.mark.parametrize(("task_path", "scene_path"), PAIRS, ids=lambda p: p.stem)
 def test_checked_in_tasks_match_their_scenes(task_path, scene_path):
   load_release_task_config(task_path).validate_scene(load_scene_config(scene_path))
 
@@ -70,21 +69,21 @@ def test_dataset_path_resolves_against_the_task_file():
   ("edit", "message"),
   [
     (lambda d: d.update(bogus=1), "unknown keys"),
-    (lambda d: d["domain_randomization"].update(object_reset_radius=0.05), "do not apply to release"),
+    (lambda d: d["domain_randomization"].update(object_reset_radius=0.05), "unknown keys"),
     (lambda d: d["domain_randomization"]["object_size_variants"].update(clearance=0.0), "clearance"),
     (lambda d: d.update(w_robot_collision=1.0), "nonpositive"),
     (lambda d: d.update(w_place=-1.0), "nonnegative"),
-    (lambda d: d["relative_placement"].update(goal_symmetry="cylinder"), "goal_symmetry"),
-    (lambda d: d["relative_placement"].pop("goal_pose"), "goal_pose is required"),
-    (lambda d: d["relative_placement"].update(objects={}), "at least one"),
-    (lambda d: d["start"].update(min_height_above_goal=0.05), "min_height_above_goal"),
+    (lambda d: d.update(relative_placement={}), "reference_object"),
+    (lambda d: d["goals"].pop("release_goal_pose"), "release_goal_pose is required"),
+    (lambda d: d["goals"].update(transport_goal_pose=[0, 0, 0]), "transport_goal_pose"),
+    (lambda d: d["goals"]["transport_goal_tolerance"].update(position_m=0.0), "position_m must be positive"),
+    (lambda d: d["start"]["transport_goal_noise"].update(position_std_m=[0.0, -0.01, 0.0]), "nonnegative"),
+    (lambda d: d["start"]["transport_goal_noise"].update(clip_sigma=0), "clip_sigma"),
+    (lambda d: d["start"].update(min_height_above_goal=0.05), "scripted transport"),
     (lambda d: d["start"].update(settle_steps_range=[5, 2]), "settle_steps_range"),
     (lambda d: d["start"].update(arrival="above"), "arrival"),
     (lambda d: d.update(retreat_mode="up"), "retreat_mode"),
     (lambda d: d.update(retreat_distance=0.0), "retreat_distance"),
-    (lambda d: d["start"].update(offset_m=[0.0, 0.1]), "offset_m"),
-    (lambda d: d["start"].update(offset_position_noise_std_m=[0.0, -0.01, 0.0]), "offset_position_noise_std_m"),
-    (lambda d: d["start"].update(offset_rotation_noise_std_deg=[1.0, 1.0, float("nan")]), "offset_rotation_noise_std_deg"),
     (lambda d: d["domain_randomization"]["friction"].update(support_object=[0.5, 0.0, 0.1]), "support_object"),
     (lambda d: d.update(release_stillness_speed_scale=-1.0), "release_stillness_speed_scale"),
     (lambda d: d.update(w_joint_vel=0.5), "w_joint_vel"),
@@ -95,59 +94,68 @@ def test_dataset_path_resolves_against_the_task_file():
   ],
 )
 def test_invalid_options_raise(tmp_path, edit, message):
-  data = _tower()
+  data = _tape()
   edit(data)
   with pytest.raises(ConfigError, match=message):
     _load(tmp_path, data)
 
 
-def test_scene_validation(tmp_path):
-  scene = load_scene_config(TOWER_SCENE)
-  data = _tower()
-  data["relative_placement"]["objects"] = {"jenga": [0, 0, 0.0075, 1, 0, 0, 0]}
-  with pytest.raises(ConfigError, match="must not be the manipulated object"):
-    _load(tmp_path, data).validate_scene(scene)
-  data["relative_placement"]["objects"] = {"nope": [0, 0, 0.0075, 1, 0, 0, 0]}
-  with pytest.raises(ConfigError, match="no such scene object"):
-    _load(tmp_path, data).validate_scene(scene)
+def test_scene_validation():
+  task, scene = load_release_task_config(TAPE_TASK), load_scene_config(TAPE_SCENE)
+  assert task.validate_scene(scene).members == ("box_ruler",)
+  with pytest.raises(ConfigError, match="reference_object"):
+    task.validate_scene(replace(scene, reference_object=None))
+  bridge = load_scene_config(BRIDGE_SCENE)
+  assert load_release_task_config(BRIDGE_TASK).validate_scene(bridge).members == bridge.object_groups[0].members
 
 
-def test_release_dr_matches_grasp_dr_for_shared_options():
-  task = load_release_task_config(TOWER_TASK)
-  dr = task.domain_randomization.as_grasp()
-  assert dr.friction.enabled == task.domain_randomization.friction.enabled
-  assert dr.object_reset_radius == 0.0
+def test_a_missing_transport_goal_is_reported_not_invented():
+  for path in (TOWER_TASK, BRIDGE_TASK):
+    with pytest.raises(ConfigError, match="transport_goal_pose is not set"):
+      load_release_task_config(path).goals.require_transport_goal()
+  assert len(load_release_task_config(TAPE_TASK).goals.require_transport_goal()) == 7
 
 
-def _meta(task: ReleaseTaskConfig, scene_name: str) -> dict:
+def _meta(task: ReleaseTaskConfig, scene) -> dict:
   sizes = task.domain_randomization.object_size_variants
   return {
-    **json.loads(json.dumps(starts.generation_key(task))),
+    **json.loads(json.dumps(starts.generation_key(task, scene))),
     "format_version": starts.FORMAT_VERSION,
-    "scene_name": scene_name,
     "variant_scales": list(sizes.scales) if sizes.enabled else [1.0],
   }
 
 
-def test_meta_check_accepts_matching_dataset_and_rejects_changes(tmp_path):
-  task = load_release_task_config(TOWER_TASK)
-  meta = _meta(task, "wxai_tabletop_jenga_tower")
-  starts.check_meta(task, meta, "wxai_tabletop_jenga_tower")
+def test_meta_check_accepts_matching_dataset_and_names_what_changed(tmp_path):
+  task, scene = load_release_task_config(TAPE_TASK), load_scene_config(TAPE_SCENE)
+  meta = _meta(task, scene)
+  starts.check_meta(task, scene, meta)
 
-  changed = _tower()
-  changed["relative_placement"]["anchor_radius"] = 0.08
-  with pytest.raises(ConfigError, match="regenerate"):
-    starts.check_meta(_load(tmp_path, changed), meta, "wxai_tabletop_jenga_tower")
-  changed = _tower()
-  changed["start"]["ball_radius"] = 0.05
-  with pytest.raises(ConfigError, match="regenerate"):
-    starts.check_meta(_load(tmp_path, changed), meta, "wxai_tabletop_jenga_tower")
-  with pytest.raises(ConfigError, match="scene"):
-    starts.check_meta(task, meta, "other_scene")
+  for edit, message in (
+    (lambda d: d["goals"]["release_goal_pose"].__setitem__(1, 0.15), r"goals.release_goal_pose\[1\]"),
+    (lambda d: d["start"]["transport_goal_noise"].update(clip_sigma=1.0), "transport_goal_noise.clip_sigma"),
+    (lambda d: d["domain_randomization"].update(stiffness_scale_range=[0.5, 1.5]), "physics.stiffness_scale_range"),
+  ):
+    changed = _tape()
+    edit(changed)
+    with pytest.raises(ConfigError, match=message):
+      starts.check_meta(_load(tmp_path, changed), scene, meta)
+  # Settings that do not shape the starts may change.
+  changed = _tape()
+  changed["w_place"] = 3.0
+  changed["domain_randomization"]["friction"]["support_object"] = [0.7, 0.005, 0.0001]
+  starts.check_meta(_load(tmp_path, changed), scene, meta)
+
+  moved = replace(scene, objects=tuple(
+    replace(o, initial_poses=((0.0, *o.initial_poses[0][1:]),)) if o.name == "box_ruler" else o for o in scene.objects
+  ))
+  with pytest.raises(ConfigError, match="scene.objects"):
+    starts.check_meta(task, moved, meta)
+  with pytest.raises(ConfigError, match="format version 1"):
+    starts.check_meta(task, scene, {**meta, "format_version": 1})
   missing = copy.deepcopy(meta)
-  missing["variant_scales"] = meta["variant_scales"][:-1]
+  missing["variant_scales"] = [0.5]
   with pytest.raises(ConfigError, match="size scales"):
-    starts.check_meta(task, missing, "wxai_tabletop_jenga_tower")
+    starts.check_meta(task, scene, missing)
 
 
 def test_missing_dataset_says_how_to_make_it(tmp_path):
@@ -166,7 +174,7 @@ def test_release_scenes_use_stiff_contacts(scene_path):
 def test_every_scene_uses_the_same_stiff_contacts():
   """One physics for every task: the grasp policy is unchanged by it (same hold
   score, success and lift with default and stiff contacts)."""
-  for path in sorted(CONFIGS_DIR.glob("**/scenes/*.json")):
+  for path in sorted(CONFIGS_DIR.glob("scenes/*/*.yaml")):
     for obj in load_scene_config(path).objects:
       assert obj.solref == (0.004, 1.0) and obj.solimp is None, f"{path.name}: {obj.name}"
 
@@ -177,7 +185,7 @@ def test_every_scene_uses_the_same_stiff_contacts():
    ({"solimp": [0.99, 0.9, 0.001, 0.5, 2.0]}, "dmin <= dmax")],
 )
 def test_object_contact_params_are_validated(tmp_path, value, message):
-  data = json.loads(TOWER_SCENE.read_text())
+  data = read_config(TOWER_SCENE)
   data["objects"][0].update(value)
   path = TOWER_SCENE.parent / "_tmp_invalid_scene.json"
   try:
@@ -216,67 +224,7 @@ def test_checked_in_tasks_use_the_same_smoothness_weights(task_path):
   ],
 )
 def test_removed_keys_rejected(tmp_path, key):
-  data = _tower()
+  data = _tape()
   data[key] = 0.0
   with pytest.raises(ConfigError, match="unknown keys"):
     _load(tmp_path, data)
-
-
-OLD_START_KEYS = {
-  "ball_radius", "min_height_above_goal", "tcp_rotation_noise_std_deg", "transport_clearance", "settle_steps_range"
-}
-
-
-def test_ball_cap_generation_params_keep_the_keys_of_older_datasets():
-  """Datasets made before ``arrival`` existed must still pass the meta check."""
-  params = load_release_task_config(TOWER_TASK).start.generation_params()
-  assert set(params) == OLD_START_KEYS
-
-
-def test_offset_arrival_parses_and_is_part_of_the_generation_key(tmp_path):
-  data = _tower()
-  data["start"].update(
-    arrival="offset", offset_m=[0.0, 0.1, 0.03],
-    offset_position_noise_std_m=[0.005, 0.01, 0.005], offset_rotation_noise_std_deg=[3.0, 3.0, 3.0],
-  )
-  task = _load(tmp_path, data)
-  assert task.start.arrival == "offset" and task.start.offset_m == (0.0, 0.1, 0.03)
-  params = task.start.generation_params()
-  assert params["arrival"] == "offset" and params["offset_m"] == [0.0, 0.1, 0.03]
-  meta = _meta(task, "wxai_tabletop_jenga_tower")
-  starts.check_meta(task, meta, "wxai_tabletop_jenga_tower")
-  data["start"]["offset_m"] = [0.0, 0.12, 0.03]
-  with pytest.raises(ConfigError, match="start"):
-    starts.check_meta(_load(tmp_path, data), meta, "wxai_tabletop_jenga_tower")
-
-
-def test_offset_pose_moves_and_turns_in_the_anchor_frame():
-  import math
-  import torch
-  from tabletop_sim.tasks.release.mdp import placement
-
-  yaw = math.radians(30.0)
-  anchor_q = torch.tensor([[math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]])
-  pos = torch.tensor([[1.0, 2.0, 3.0]])
-  quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
-  # +0.1 along anchor y is (-sin, cos) * 0.1 in the world; no rotation leaves the orientation.
-  p, q = placement.offset_pose(anchor_q, pos, quat, torch.tensor([[0.0, 0.1, 0.0]]), torch.zeros(1, 3))
-  assert torch.allclose(p, torch.tensor([[1.0 - 0.1 * math.sin(yaw), 2.0 + 0.1 * math.cos(yaw), 3.0]]), atol=1e-6)
-  assert torch.allclose(q, quat, atol=1e-6)
-  # A turn about anchor z composes with the anchor yaw: the result is a world yaw of that angle.
-  turn = math.radians(10.0)
-  p, q = placement.offset_pose(anchor_q, pos, quat, torch.zeros(1, 3), torch.tensor([[0.0, 0.0, turn]]))
-  assert torch.allclose(q, torch.tensor([[math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2)]]), atol=1e-6)
-  assert torch.allclose(p, pos)
-
-
-def test_clipped_normal_respects_std_and_clip():
-  import torch
-  from tabletop_sim.tasks.release.mdp import placement
-
-  torch.manual_seed(0)
-  x = placement.clipped_normal(20000, (0.01, 0.0, 0.002), "cpu")
-  assert x.shape == (20000, 3)
-  assert float(x[:, 0].abs().max()) <= 0.02 + 1e-9 and float(x[:, 2].abs().max()) <= 0.004 + 1e-9
-  assert float(x[:, 1].abs().max()) == 0.0
-  assert abs(float(x[:, 0].std()) - 0.00959) < 0.0002  # N(0, 0.01) clamped (not truncated) at 2 std

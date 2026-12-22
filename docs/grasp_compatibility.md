@@ -7,6 +7,11 @@ target (and, in the four with it, `reach` turned off). The baseline is trained w
 left rim and right rim. Later work is meant to find compatible grasps automatically; here the
 targets are specified by hand.
 
+The target can also come from a search instead of by hand: `target_file` names the
+`best_grasp.yaml` of `scripts/discover_grasps.py` (`docs/grasp_planning.md`). Give either that or
+`target_position` and `target_quaternion`. Since 2026-12-22 an enabled block always replaces the
+`reach` term, whatever `w_reach` says, and the object's symmetry comes from the scene.
+
 ## The reward
 
 The optional `grasp_compatibility` block of a grasp task JSON configures it; the schema and its
@@ -78,7 +83,7 @@ last mean.
 
 ## The cup
 
-- **Asset:** `assets/cup` (scene `configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json`).
+- **Asset:** `assets/cup` (scene `configs/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.yaml`).
   The cup is 92 mm tall with its origin at mid-height. Its outer radius is 27 mm at the base,
   30.7 mm at mid-height and 35 mm at the rim. It has no handle, and its axis is about 1.1 mm off
   the origin.
@@ -94,7 +99,7 @@ last mean.
 
 ## Changes from the jenga 10 Hz task
 
-All five cup tasks start from `grasp_jenga_10hz.json` with these changes:
+All five cup tasks start from `grasp_jenga_10hz.yaml` with these changes:
 
 - **`grasp_max_closure` 0.9375 → 0.99** (a 0.8 mm tip gap). The finger tips close to a gap of
   0 at q = 0. A rim pinch stops at closure 0.952–0.967 (gaps of 2.7–3.8 mm on the collision
@@ -146,10 +151,10 @@ Run `scripts/view_grasp_targets.py` (plain mujoco: env `wxai_mjlab`, or locally
 
 ```bash
 cd sim/mujoco
-python scripts/view_grasp_targets.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
-    --tasks configs/grasp/tasks/cup/grasp_cup_10hz_{front,near_rim,left_rim,right_rim}.json \
+python scripts/view_grasp_targets.py --scene configs/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.yaml \
+    --tasks configs/grasp/tasks/cup/grasp_cup_10hz_{front,near_rim,left_rim,right_rim}.yaml \
     --physics --png grasp_targets.png [--viewer grasp_cup_10hz_near_rim]
-python scripts/view_grasp_targets.py --scene ... --sweep-pitch configs/grasp/tasks/cup/grasp_cup_10hz_front.json
+python scripts/view_grasp_targets.py --scene ... --sweep-pitch configs/grasp/tasks/cup/grasp_cup_10hz_front.yaml
 ```
 
 It checks each target over the reset disk's centre and four edge points at sizes 0.9, 1.0 and
@@ -204,12 +209,12 @@ sbatch --array=2 .../train_grasp_cup_compat.sh        # one variant
 sbatch --array=0,3 .../train_grasp_cup_compat.sh      # several
 
 # Locally, from sim/mujoco (env wxai_mjlab), one variant:
-python scripts/train.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
-    --task configs/grasp/tasks/cup/grasp_cup_10hz_near_rim.json --agent.experiment-name grasp_cup_10hz_compat_near_rim
+python scripts/train.py --scene configs/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.yaml \
+    --task configs/grasp/tasks/cup/grasp_cup_10hz_near_rim.yaml --agent.experiment-name grasp_cup_10hz_compat_near_rim
 
-# Playback (VARIANT = baseline | front | near_rim | left_rim | right_rim; the baseline's task is grasp_cup_10hz.json):
-python scripts/play.py --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
-    --task configs/grasp/tasks/cup/grasp_cup_10hz_${VARIANT}.json \
+# Playback (VARIANT = baseline | front | near_rim | left_rim | right_rim; the baseline's task is grasp_cup_10hz.yaml):
+python scripts/play.py --scene configs/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.yaml \
+    --task configs/grasp/tasks/cup/grasp_cup_10hz_${VARIANT}.yaml \
     --checkpoint-file logs/rsl_rl/grasp_cup_10hz_compat_${VARIANT}/<run>/model_N.pt
 ```
 

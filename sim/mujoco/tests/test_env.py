@@ -10,6 +10,7 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.utils.lab_api.math import quat_inv, quat_mul, quat_unique
+from tabletop_sim.scene import read_config
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.tasks.common.mdp import curriculum
 from tabletop_sim.tasks.common.mdp import task_state as common_state
@@ -23,13 +24,13 @@ CURRICULUM_TASK = task_file("curriculum")
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 DEVICE = "cuda:0"
 NUM_ENVS = 4
-CUBE_POSES = [[-0.25, y, 0.015, 1.0, 0.0, 0.0, 0.0] for y in (-0.06, 0.0, 0.06)]
+CUBE_POSE = [-0.25, -0.06, 0.015, 1.0, 0.0, 0.0, 0.0]
 
 
 def _scene_file(tmp_path_factory, **robot_overrides) -> str:
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   data["robot"].update(robot_overrides)
-  data["objects"][1]["initial_poses"] = CUBE_POSES
+  data["objects"][1]["initial_poses"] = [CUBE_POSE]
   path = tmp_path_factory.mktemp("scene") / "scene.json"
   path.write_text(json.dumps(data))
   return str(path)
@@ -342,7 +343,7 @@ def test_curriculum_disabled_by_default(ee_env):
 
 
 def test_curriculum_reads_scores_before_clear_and_assigns_before_events(tmp_path_factory):
-  task = json.loads(CURRICULUM_TASK.read_text())
+  task = read_config(CURRICULUM_TASK)
   task["curriculum"].update(min_completed_episodes=NUM_ENVS, performance_threshold=0.0)
   task_path = tmp_path_factory.mktemp("task") / "task.json"
   task_path.write_text(json.dumps(task))
@@ -529,7 +530,7 @@ _DYNAMICS_FIELDS = (
 
 
 def _dr_env(tmp_path_factory, embodiment, **dr):
-  task = json.loads(CURRICULUM_TASK.read_text())
+  task = read_config(CURRICULUM_TASK)
   task["domain_randomization"].update(dr)
   # No promotions of its own; tests set the stage directly.
   task["curriculum"]["min_completed_episodes"] = 10**9

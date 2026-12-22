@@ -10,6 +10,8 @@ from tabletop_sim.embodiments.base import EmbodimentCfg, StiffnessDampingTargets
 
 ARM_JOINTS = tuple(f"joint_{i}" for i in range(6))
 GRIPPER_JOINTS = ("left_carriage_joint", "right_carriage_joint")
+JOINT_VELOCITY_LIMITS = dict(zip(ARM_JOINTS, (3.375, 3.375, 3.375, 7.0, 7.0, 7.0), strict=True))
+"""rad/s, from Trossen's URDF (trossen_arm_description, wxai_base.urdf); the MJCF models have none."""
 
 MENAGERIE_WXAI = EmbodimentCfg(
   name="menagerie_wxai",
@@ -41,6 +43,7 @@ MENAGERIE_WXAI = EmbodimentCfg(
     damping_source="joint",
     damping_joints=(*ARM_JOINTS, *GRIPPER_JOINTS),
   ),
+  joint_velocity_limits=JOINT_VELOCITY_LIMITS,
   integrator="euler",
   impratio=10.0,
   cone="elliptic",

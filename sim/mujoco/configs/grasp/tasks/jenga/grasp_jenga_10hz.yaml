@@ -1,0 +1,150 @@
+# 10 Hz jenga grasp.
+
+# Lifted: the object within this distance (m) of its lift goal.
+lift_threshold: 0.02
+
+# Reach reward: 1 - tanh(reach_scale * TCP-object distance), 1/m. w_reach is only used while
+# grasp_compatibility is disabled (an enabled compatibility reward replaces reach).
+reach_scale: 5.0
+w_reach: 0.5
+
+# Reward weights, each divided by reward_normalization.
+w_grasp: 1.0
+
+# The lift goal: this far (m) above the object's start.
+target_lift_height: 0.03
+lift_target_scale: 30.0
+w_lift_target: 1.0
+w_hold: 1.0
+
+# Carriage speed (m/s) above which w_gripper_speed applies.
+gripper_speed_threshold: 0.5
+w_gripper_speed: 0.0
+
+# Arm joints past their soft limits.
+w_joint_pos_limits: -10.0
+
+# Fraction of the step a moving robot part touches the support surface.
+w_table_contact: -1.0
+
+# Each change of the open/close command.
+w_gripper_switch: 0.0
+
+# Smoothness penalties, scaled by the curriculum difficulty: squared joint speeds, and the change
+# of the clipped arm action between steps.
+w_joint_vel: -0.5
+w_action_rate: -0.5
+reward_normalization: 10.0
+
+# Critic only.
+include_is_grasped_obs: true
+
+# Grasped: both fingers push with at least this force (N), within this angle (deg) of the closing
+# axis, and the gripper is at most this closed (0 open, 1 closed).
+grasp_min_force: 0.2
+grasp_max_angle_deg: 60.0
+grasp_max_closure: 0.9375
+
+# sim_dt: physics step (s).
+timing:
+  sim_dt: 0.002
+  control_hz: 10.0
+  episode_steps: 150
+
+# Per step at |action| = 1: TCP translation (m) and rotation (rad), joint and carriage deltas
+# (rad, m; other action spaces). gripper_goal_time_s: closure time (s). command_delay_s: s.
+action:
+  ee_pos_scale: 0.02
+  ee_rot_scale: 0.1
+  joint_delta_scale: 0.1
+  gripper_delta_scale: 0.01
+  gripper_goal_time_s: 0.5
+  ee_goal_interpolation: true
+  command_delay_s: 0.0
+
+# Ranges at curriculum difficulty 1, drawn at every reset. Object placement is in the scene file.
+domain_randomization:
+  # Actuator kp and damping multipliers.
+  stiffness_damping_enabled: true
+  stiffness_scale_range: [0.8, 1.2]
+  damping_scale_range: [0.8, 1.2]
+
+  # Each env keeps one isotropic size factor for the whole run.
+  object_size_variants:
+    enabled: true
+    scales: [
+      0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0,
+      1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.07, 1.08, 1.09, 1.1,
+    ]
+    clearance: 0.0
+
+  # [sliding, torsional, rolling] of each contact pair, and their log-uniform multipliers.
+  friction:
+    enabled: true
+    gripper_object: [1.0, 0.005, 0.0005]
+    table_object: [1.0, 0.005, 0.0001]
+    sliding_scale_range: [0.7, 1.3]
+    torsional_scale_range: [0.7, 1.3]
+    rolling_scale_range: [0.7, 1.3]
+
+  # Error of the object pose the actor sees, robot base frame, clipped at +-clip_sigma std.
+  object_pose_noise:
+    # One draw per episode.
+    persistent_bias:
+      enabled: true
+      translation_std_m: [0.003, 0.003, 0.002]
+      rotation_std_deg: [2.0, 2.0, 2.0]
+      translation_clip_sigma: 2.0
+      rotation_clip_sigma: 2.0
+
+    # One draw per control step.
+    per_step:
+      enabled: true
+      translation_std_m: [0.0015, 0.0015, 0.0015]
+      rotation_std_deg: [1.5, 1.5, 1.5]
+      translation_clip_sigma: 2.0
+      rotation_clip_sigma: 2.0
+
+  # Arm joint dry friction multipliers.
+  joint_friction:
+    enabled: true
+    scale_range: [0.7, 1.3]
+
+  # Age (s) of the pose the actor sees; probability that a control step keeps the previous goal.
+  object_pose_delay_s: 0.0
+  action_hold_probability: 0.0
+
+# Difficulty rises when the mean completed-episode metric beats performance_threshold.
+curriculum:
+  enabled: true
+  metric_name: grasped_lifted_frac
+  initial_difficulty: 0.0
+  max_difficulty: 1.0
+  difficulty_increment: 0.05
+  performance_threshold: 0.7
+  min_completed_episodes: 5000
+
+# Dense reward for a desired TCP pose relative to the object. Enabled, it replaces reach and needs
+# one target: target_position + target_quaternion, or target_file (a grasp discovery result).
+grasp_compatibility:
+  enabled: false
+  weight: 0.5
+
+  # Desired TCP pose in the symmetry-adjusted object frame (m; w, x, y, z) at size scale 1.
+  target_position: null
+  target_quaternion: null
+  target_file: null
+
+  # Fine terms (1/m, 1/rad) reward precise alignment; fine_fraction is their share.
+  fine_position_scale: 30.0
+  fine_rotation_scale: 1.5
+  fine_fraction: 1.0
+
+  # Coarse terms (1/m, 1/rad) guide from farther away.
+  coarse_position_scale: 5.0
+  coarse_rotation_scale: 0.5
+
+  # Shares of the position term, the rotation term and their product.
+  position_weight: 0.25
+  rotation_weight: 0.25
+  joint_weight: 0.5

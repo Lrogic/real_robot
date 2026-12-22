@@ -163,6 +163,9 @@ class ReleaseConfig(SkillConfig):
         where = path or arm.options["release"]
         raw, scene, task, common = SkillConfig.read(where, arm)
         _name, mesh_path, _obj = manipulated_mesh(scene, common["scene_dir"], common["scene_path"])
+        if "relative_placement" not in task:
+            raise ValueError(f"{common['task_path']}: the real arm only runs release tasks with a "
+                             "relative_placement (trained before the sim's goals / reference_object layout)")
         placement = task["relative_placement"]
         symmetry = placement.get("goal_symmetry", "box")
         if symmetry not in GOAL_SYMMETRIES:

@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
+from tabletop_sim.scene import read_config
 from tabletop_sim.scene import ConfigError, load_scene_config, object_spec
 from tabletop_sim.scene.builder import _box_mesh
 from tabletop_sim.tasks.common.env_cfg import (
@@ -54,7 +55,7 @@ def _write_unequal_parts(tmp_path: Path) -> tuple[Path, Path, list[Path]]:
 
 
 def _scene_with_mesh_obj(tmp_path: Path, obj: dict) -> Path:
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   data["objects"] = [data["objects"][0], obj]
   data["manipulated_object"] = obj["name"]
   data["support_surface"] = {"object": "table"}
@@ -132,7 +133,7 @@ def test_compound_collision_validation_errors(tmp_path):
     )
 
   # Rejected on non-mesh primitives.
-  data = json.loads(CUBE_SCENE.read_text())
+  data = read_config(CUBE_SCENE)
   data["objects"][1]["collision_asset_paths"] = [str(parts[0])]
   with pytest.raises(ConfigError, match="only valid for mesh"):
     load_scene_config(_write(tmp_path / "prim.json", data))
@@ -183,7 +184,7 @@ def test_compound_object_runs_with_size_variants_and_friction_dr(tmp_path):
   scene_path = _scene_with_mesh_obj(
     tmp_path, _base_mesh_obj(visual, collision_asset_path=str(col_dir), mass=0.15)
   )
-  task_data = json.loads(SIZE_TASK.read_text())
+  task_data = read_config(SIZE_TASK)
   task_data["domain_randomization"]["object_size_variants"]["scales"] = [0.9, 1.0, 1.1]
   task_data["domain_randomization"]["friction"]["enabled"] = True
   task_path = _write(tmp_path / "task.json", task_data)

@@ -45,6 +45,12 @@ def jsonable(value):
     return value
 
 
+def read_sim_config(path: Path) -> dict:
+    """A sim scene or task file: YAML, or the JSON copy a training run saved."""
+    text = Path(path).read_text()
+    return json.loads(text) if Path(path).suffix == ".json" else yaml.safe_load(text)
+
+
 @dataclass(frozen=True)
 class ControlConfig:
     mode: str
@@ -241,7 +247,7 @@ def _saved_with_checkpoint(checkpoint: Optional[Path], kind: str) -> Path:
     saved = checkpoint.parent / "params" / f"{kind}.json"
     if not saved.is_file():
         raise ValueError(f"sim.{kind} is null and the checkpoint's run has no saved {kind} ({saved}); "
-                         f"set sim.{kind} to the {kind} JSON the policy was trained on")
+                         f"set sim.{kind} to the {kind} file the policy was trained on")
     return saved
 
 
@@ -291,8 +297,8 @@ class SkillConfig:
         # A scene's asset paths are relative to the folder it was written in; the copy a run
         # saves keeps them, so they resolve against the original scene's folder.
         scene_dir = scene_path.parent if sim.get("scene") else _original_scene_dir(scene_path)
-        scene = json.loads(scene_path.read_text())
-        task = json.loads(task_path.read_text())
+        scene = read_sim_config(scene_path)
+        task = read_sim_config(task_path)
         base_pose = np.asarray(scene["robot"].get("base_pose", [0, 0, 0, 1, 0, 0, 0]), dtype=np.float64)
         if not np.allclose(base_pose[3:], [1, 0, 0, 0]):
             # Heights along world z are base z only with an unrotated base.

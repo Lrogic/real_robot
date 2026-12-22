@@ -3,11 +3,11 @@
 # for the task's grasp_compatibility block (docs/grasp_compatibility.md).
 #
 #   index  variant    task (sim/mujoco/configs/grasp/tasks/cup/)
-#   0      baseline   grasp_cup_10hz.json            (existing rewards only)
-#   1      front      grasp_cup_10hz_front.json
-#   2      near_rim   grasp_cup_10hz_near_rim.json
-#   3      left_rim   grasp_cup_10hz_left_rim.json
-#   4      right_rim  grasp_cup_10hz_right_rim.json
+#   0      baseline   grasp_cup_10hz.yaml            (existing rewards only)
+#   1      front      grasp_cup_10hz_front.yaml
+#   2      near_rim   grasp_cup_10hz_near_rim.yaml
+#   3      left_rim   grasp_cup_10hz_left_rim.yaml
+#   4      right_rim  grasp_cup_10hz_right_rim.yaml
 #
 #   conda activate wxai_mjlab      # so the job can find conda
 #   sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/train_grasp_cup_compat.sh               # all five
@@ -41,11 +41,11 @@
 
 VARIANTS=(baseline front near_rim left_rim right_rim)
 TASKS=(
-    grasp_cup_10hz.json
-    grasp_cup_10hz_front.json
-    grasp_cup_10hz_near_rim.json
-    grasp_cup_10hz_left_rim.json
-    grasp_cup_10hz_right_rim.json
+    grasp_cup_10hz.yaml
+    grasp_cup_10hz_front.yaml
+    grasp_cup_10hz_near_rim.yaml
+    grasp_cup_10hz_left_rim.yaml
+    grasp_cup_10hz_right_rim.yaml
 )
 INDEX=${SLURM_ARRAY_TASK_ID:?run this as an array job (sbatch, not bash)}
 if [ "$INDEX" -lt 0 ] || [ "$INDEX" -ge ${#VARIANTS[@]} ]; then
@@ -91,7 +91,7 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
 # --video-interval counts policy steps, hence the multiplication.
 python -u scripts/train.py \
-    --scene configs/grasp/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.json \
+    --scene configs/scenes/cup/tabletop_cup_wxai_friction_grip_base8mm.yaml \
     --task "$TASK" \
     --num-envs "$NUM_ENVS" \
     --agent.experiment-name "$EXPERIMENT" \

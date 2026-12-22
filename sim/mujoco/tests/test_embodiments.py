@@ -6,6 +6,7 @@ import mujoco
 import numpy as np
 import pytest
 
+from tabletop_sim.scene import read_config
 from tabletop_sim.embodiments import EMBODIMENTS, StiffnessDampingTargets, get_embodiment
 from tabletop_sim.embodiments.base import load_spec
 
@@ -180,9 +181,9 @@ def test_grip_model_changes_only_the_gripper():
 
 
 def test_grip_scene_is_the_friction_scene():
-  scenes = Path(__file__).resolve().parents[1] / "configs" / "grasp" / "scenes" / "jenga"
-  grip = json.loads((scenes / "tabletop_jenga_wxai_friction_grip.json").read_text())
-  fric = json.loads((scenes / "tabletop_jenga_wxai_friction.json").read_text())
+  scenes = Path(__file__).resolve().parents[1] / "configs" / "scenes" / "jenga"
+  grip = read_config((scenes / "tabletop_jenga_wxai_friction_grip.yaml"))
+  fric = read_config((scenes / "tabletop_jenga_wxai_friction.yaml"))
   assert grip["robot"].pop("embodiment") == "trossen_wxai_base_real_friction_grip"
   assert fric["robot"].pop("embodiment") == "trossen_wxai_base_real_friction"
   assert grip == fric

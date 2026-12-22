@@ -99,6 +99,8 @@ class EmbodimentCfg:
   soft_joint_pos_limit_factor: float = 0.85
   """Fraction of each joint's model range that counts as the soft limit, used by
   the joint-limit penalty and the entity's soft limits."""
+  joint_velocity_limits: dict[str, float] = field(default_factory=dict)
+  """rad/s, per arm joint: what a planned trajectory may reach at velocity scale 1."""
 
   @property
   def obs_joint_names(self) -> tuple[str, ...]:

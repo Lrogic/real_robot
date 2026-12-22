@@ -25,7 +25,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from ..policy.config import ArmConfig
+from ..policy.config import ArmConfig, read_sim_config
 from ..policy.options.grasp.config import GraspConfig
 from .config import SimMonitorConfig, model_dir
 
@@ -45,13 +45,13 @@ def _ids(t) -> list:
     return [int(i) for i in np.asarray(t.cpu() if hasattr(t, "cpu") else t).reshape(-1)]
 
 
-def load_scene(grasp: GraspConfig):
-    """The grasp option's scene as the sim's SceneConfig. Its relative asset paths resolve against
+def load_sim_configs(grasp: GraspConfig, task: dict):
+    """The grasp option's scene and this task as the sim's SceneConfig and TaskConfig. The scene's relative asset paths resolve against
     grasp.scene_dir, the folder of the scene the policy was trained from (the scene itself may be the
     copy saved in the run's params/)."""
-    from tabletop_sim.scene.config import SceneConfig
+    from tabletop_sim.scene import grasp_configs_from_dicts
 
-    return SceneConfig.from_dict(json.loads(Path(grasp.scene_path).read_text()), base_dir=Path(grasp.scene_dir))
+    return grasp_configs_from_dicts(read_sim_config(grasp.scene_path), task, grasp.scene_dir)
 
 
 def _event_func(env, name):
@@ -64,10 +64,9 @@ def _event_func(env, name):
 def export(grasp: GraspConfig, out: Path) -> dict:
     from mjlab.envs import ManagerBasedRlEnv
     from tabletop_sim.embodiments import get_embodiment
-    from tabletop_sim.scene import load_task_config
     from tabletop_sim.tasks.grasp.env_cfg import make_grasp_env_cfg_from_configs
 
-    task = json.loads(Path(grasp.task_path).read_text())
+    task = read_sim_config(grasp.task_path)
     problems = []
     for (section, key), need in UNSUPPORTED.items():
         value = task.get(section, {}).get(key, need)
@@ -79,11 +78,10 @@ def export(grasp: GraspConfig, out: Path) -> dict:
         raise SystemExit(f"{grasp.task_path}: not supported by the sim monitor:\n  " + "\n  ".join(problems))
     task["domain_randomization"]["object_size_variants"]["enabled"] = False
     out.mkdir(parents=True, exist_ok=True)
-    task_path = out / "task_export.json"
-    task_path.write_text(json.dumps(task, indent=1))
-    scene = load_scene(grasp)
+    (out / "task_export.json").write_text(json.dumps(task, indent=1))
+    scene, task_cfg = load_sim_configs(grasp, task)
     emb = get_embodiment(scene.robot.embodiment)
-    cfg = make_grasp_env_cfg_from_configs(scene, load_task_config(task_path), None, 1)
+    cfg = make_grasp_env_cfg_from_configs(scene, task_cfg, None, 1)
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
     env.reset()
     m = env.sim.mj_model

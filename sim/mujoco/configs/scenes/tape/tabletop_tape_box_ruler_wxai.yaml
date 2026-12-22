@@ -1,0 +1,76 @@
+# A tape roll and the box with a ruler taped to it that the roll is hung on.
+
+scene_name: wxai_tabletop_tape_box_ruler_base8mm
+
+# The arm. base_pose is world [x, y, z, qw, qx, qy, qz] (m).
+robot:
+  embodiment: trossen_wxai_base_real_friction_grip
+  action_space: ee_delta_pose_binary_gripper
+  base_pose: [-0.615, 0.0, 0.0081, 1.0, 0.0, 0.0, 0.0]
+
+# Viewer and video camera, world frame (m).
+camera:
+  render_eye: [0.45, 0.5, 0.5]
+  render_target: [-0.2, 0.0, 0.2]
+
+# Floor height, world z (m).
+ground_altitude: -0.92
+
+# The static box the objects stand on.
+support_surface:
+  object: table
+manipulated_object: tape
+
+# Transport and release goals are relative to this object (or object group).
+reference_object: box_ruler
+
+# Nominal poses are world [x, y, z, qw, qx, qy, qz] (m). size: full extents (m); mass: kg;
+# density: kg/m^3; friction: [sliding, torsional, rolling]; solref: [time constant s, damping ratio].
+objects:
+  - name: table
+    primitive: box
+    dynamic: false
+    size: [1.2, 1.2, 0.06]
+    color: [0.45, 0.28, 0.15, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.12, 0.0, -0.03, 1.0, 0.0, 0.0, 0.0]
+
+  - name: tape
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/tape_adjusted/mesh.obj
+    collision_asset_path: ../../../../../assets/tape_adjusted/collision
+    texture_path: ../../../../../assets/tape_adjusted/texture.png
+    density: 1000.0
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.7, 0.7, 0.7, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.25, 0.0, 0.025, 1.0, 0.0, 0.0, 0.0]
+    # Local frame: any turn about z looks the same.
+    symmetry: spin_z
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 180.0
+
+  - name: box_ruler
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/box_ruler/mesh.obj
+    collision_asset_path: ../../../../../assets/box_ruler/collision
+    mass: 2.0
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.72, 0.55, 0.36, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.18, -0.336, 0.1475, 0.906307787, 0.0, 0.0, 0.422618262]
+    # Local frame: every orientation is distinct.
+    symmetry: none
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 10.0

@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from mjlab.envs import mdp as mjlab_mdp
+from tabletop_sim.scene import read_config
 from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.scene import ConfigError, load_scene_config, load_task_config, object_spec
 from tabletop_sim.tasks.common import mdp as common_mdp
@@ -32,12 +33,12 @@ def _write(tmp_path: Path, data: dict, name: str = "cfg.json") -> Path:
 
 @pytest.fixture
 def scene_dict() -> dict:
-  return json.loads(CUBE_SCENE.read_text())
+  return read_config(CUBE_SCENE)
 
 
 @pytest.fixture
 def task_dict() -> dict:
-  return json.loads(STANDARD_TASK.read_text())
+  return read_config(STANDARD_TASK)
 
 
 def test_default_configs_load():
@@ -161,11 +162,11 @@ def test_texture_path_rejected_for_primitives(tmp_path, scene_dict):
 def test_multiple_initial_poses(tmp_path, scene_dict):
   poses = [[-0.25, y, 0.015, 1, 0, 0, 0] for y in (-0.05, 0.0, 0.05)]
   scene_dict["objects"][1]["initial_poses"] = poses
+  with pytest.raises(ConfigError, match="pose_randomization"):  # around which of them?
+    load_scene_config(_write(tmp_path, scene_dict))
+  del scene_dict["objects"][1]["pose_randomization"]
   scene = load_scene_config(_write(tmp_path, scene_dict))
   assert len(scene.manipulated.initial_poses) == 3
-
-
-
 
 def test_curriculum_disabled_by_default():
   task = load_task_config(STANDARD_TASK)
@@ -213,7 +214,7 @@ def test_curriculum_term_registered_when_enabled():
   ],
 )
 def test_curriculum_invalid_rejected(tmp_path, override, match):
-  data = json.loads(CURRICULUM_TASK.read_text())
+  data = read_config(CURRICULUM_TASK)
   data["curriculum"].update(override)
   with pytest.raises(ConfigError, match=match):
     load_task_config(_write(tmp_path, data))
@@ -229,7 +230,7 @@ def test_curriculum_not_an_object_rejected(tmp_path, task_dict):
   ("metric", "match"), [("no_such_metric", "is not a metric"), ("max_lift", "reduce='sum'")]
 )
 def test_curriculum_invalid_metric_rejected(tmp_path, metric, match):
-  data = json.loads(CURRICULUM_TASK.read_text())
+  data = read_config(CURRICULUM_TASK)
   data["curriculum"]["metric_name"] = metric
   path = _write(tmp_path, data)
   load_task_config(path)
@@ -237,10 +238,14 @@ def test_curriculum_invalid_metric_rejected(tmp_path, metric, match):
     make_grasp_env_cfg(CUBE_SCENE, path)
 
 
-def test_domain_randomization_object_reset_radius(tmp_path, task_dict):
-  task_dict["domain_randomization"] = {"object_reset_radius": 0.08}
-  task = load_task_config(_write(tmp_path, task_dict))
-  assert task.domain_randomization.object_reset_radius == 0.08
+def test_reset_placement_belongs_to_the_scene(tmp_path, task_dict, scene_dict):
+  for key in ("object_reset_radius", "object_reset_yaw_range_deg"):
+    task_dict["domain_randomization"] = {key: 0.08}
+    with pytest.raises(ConfigError, match="pose_randomization"):
+      load_task_config(_write(tmp_path, task_dict))
+  scene_dict["objects"][1]["pose_randomization"] = {"xy_radius": 0.08, "yaw_range_deg": 15}
+  pose = load_scene_config(_write(tmp_path, scene_dict)).manipulated.pose_randomization
+  assert (pose.xy_radius, pose.yaw_range_deg) == (0.08, 15.0)
 
 
 def test_domain_randomization_unknown_key_rejected(tmp_path, task_dict):
@@ -249,22 +254,11 @@ def test_domain_randomization_unknown_key_rejected(tmp_path, task_dict):
     load_task_config(_write(tmp_path, task_dict))
 
 
-def test_domain_randomization_negative_radius_rejected(tmp_path, task_dict):
-  task_dict["domain_randomization"] = {"object_reset_radius": -0.01}
-  with pytest.raises(ConfigError, match="object_reset_radius"):
-    load_task_config(_write(tmp_path, task_dict))
-
-
-def test_domain_randomization_yaw_range_deg(tmp_path, task_dict):
-  task_dict["domain_randomization"] = {"object_reset_yaw_range_deg": 15.0}
-  task = load_task_config(_write(tmp_path, task_dict))
-  assert task.domain_randomization.object_reset_yaw_range_deg == 15.0
-
-
-def test_domain_randomization_negative_yaw_range_rejected(tmp_path, task_dict):
-  task_dict["domain_randomization"] = {"object_reset_yaw_range_deg": -5.0}
-  with pytest.raises(ConfigError, match="object_reset_yaw_range_deg"):
-    load_task_config(_write(tmp_path, task_dict))
+@pytest.mark.parametrize("bad", [{"xy_radius": -0.01}, {"yaw_range_deg": -5.0}, {"yaw_range_deg": 181.0}, {"z": 1}])
+def test_bad_pose_randomization_rejected(tmp_path, scene_dict, bad):
+  scene_dict["objects"][1]["pose_randomization"] = bad
+  with pytest.raises(ConfigError, match="pose_randomization"):
+    load_scene_config(_write(tmp_path, scene_dict))
 
 
 def test_stiffness_damping_dr_defaults(tmp_path, task_dict):
@@ -489,7 +483,7 @@ def test_bad_penalty_weights_rejected(tmp_path, task_dict, key, value):
     load_task_config(_write(tmp_path, task_dict))
 
 
-GRASP_TASKS = sorted((Path(__file__).resolve().parents[1] / "configs" / "grasp" / "tasks").glob("*/*.json"))
+GRASP_TASKS = sorted((Path(__file__).resolve().parents[1] / "configs" / "grasp" / "tasks").glob("*/*.yaml"))
 
 
 def _keys(d: dict, prefix: str = "") -> set[str]:
@@ -510,7 +504,7 @@ def test_checked_in_tasks_list_every_option(task_path):
   """Every grasp task file is valid and writes out every option (as every release task does)."""
   from dataclasses import asdict
 
-  written = json.loads(task_path.read_text())
+  written = read_config(task_path)
   assert _keys(written) == _keys(asdict(load_task_config(task_path)))
 
 
