@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -11,6 +13,7 @@ import torch
 from mjlab.scene import Scene, SceneCfg
 from tabletop_sim.embodiments import build_entity_cfg, get_embodiment
 from tabletop_sim.planning.geometry import ConvexPart
+from tabletop_sim.planning.recording import GEOMETRY
 from tabletop_sim.planning.robot_model import FINGER_LINKS, RobotModel, compose, robot_model
 from tabletop_sim.scene import scene_entity_cfgs
 from tabletop_sim.scene.config import SceneConfig
@@ -161,12 +164,17 @@ def save_image(path: Path, image: np.ndarray) -> None:
   Image.fromarray(image).save(path)
 
 
-def recording_video(scene: SceneConfig, recording: Path, output: Path, width: int = 640, height: int = 480) -> None:
-  """Render one of ``recording.py``'s files. The green line is the path of the TCP."""
+def recording_video(
+  scene: SceneConfig, data: Mapping[str, Any], model_file: Path, output: Path, width: int = 640, height: int = 480
+) -> None:
+  """Render a recording of ``recording.py`` with the model saved beside it. The green line is the path
+  of the TCP."""
   import mediapy
 
-  data = np.load(recording, allow_pickle=False)
-  model = mujoco.MjModel.from_binary_path(str(recording.parent / "scene.mjb"))
+  model = mujoco.MjModel.from_binary_path(str(model_file))
+  for name in GEOMETRY:
+    if name in data:  # Older recordings do not have it, and show the smallest object.
+      getattr(model, name)[:] = data[name]
   view = SceneRenderer(scene, width, height, model)
   site = model.site(f"robot/{view.emb.tcp_site}").id
   view.look_at(np.asarray(scene.manipulated.nominal_pose[:3]) + [0, 0, 0.08], 1.0)

@@ -341,7 +341,7 @@ class CollisionReport:
           mocap_quat=self.states[2][frames, env], dt=every * self.dt, candidate_id=-1, success=False,
           stage=name, reason=f"{hit['part']} on {hit['obstacle']} after {hit['seconds']:.1f} s",
         )  # fmt: skip
-        recording_video(self.scene, file, file.with_suffix(".mp4"))
+        recording_video(self.scene, np.load(file, allow_pickle=False), file.parent / MODEL_FILE, file.with_suffix(".mp4"))
     view.close()
     save_image(folder / "hits.png", montage(images, 4))
 

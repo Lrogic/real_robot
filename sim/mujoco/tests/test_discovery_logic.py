@@ -6,6 +6,7 @@ from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import mujoco
 import numpy as np
 import pytest
 import torch
@@ -16,6 +17,7 @@ from tabletop_sim.planning import attempt
 from tabletop_sim.planning.attempt import MEASUREMENTS, Shakes
 from tabletop_sim.planning.config import DisturbanceConfig, PlanningConfig
 from tabletop_sim.planning.discovery import COMBINED, DISTURBANCE, FINAL, PERCEPTION, WORKSPACE, Discovery, choose, success_rate
+from tabletop_sim.planning.recording import TRIES, failed_tries, load_try
 from tabletop_sim.planning.release_starts import balanced, perturbed_goals
 from tabletop_sim.planning.planner import Plan
 from tabletop_sim.planning.robot_model import pose_error, robot_model
@@ -90,15 +92,12 @@ class FakeDiscovery(Discovery):
   def _record(self, *_):
     pass
 
-  def replay(self, candidate_id, test, trial):
-    self.replayed.append((candidate_id, test, trial))
-
 
 def _search(tmp_path, rates, **overrides):
   scene, task = load_grasp_configs(FILES["scene"], FILES["grasp_task"])
   cfg = PlanningConfig().with_overrides({"robustness.finalists": 2, "robustness.combined_trials": 100, **overrides})
   search = FakeDiscovery(scene, task, load_release_task_config(FILES["release_task"]), cfg, tmp_path, "cpu", files=FILES)
-  search.true_rates, search.asked, search.replayed = rates, [], []
+  search.true_rates, search.asked = rates, []
   return search
 
 
@@ -122,7 +121,6 @@ def test_two_rounds_and_shaking_select_the_grasp(tmp_path):
   assert best["metrics"]["combined_success_rate"] == pytest.approx(0.91)
   assert best["metrics"]["final_success_rate"] == pytest.approx(0.90)
   assert search.asked == [(COMBINED, [0, 1, 2, 3, 4], 100), (FINAL, [3, 1], 100), (DISTURBANCE, [3, 1], 10)]
-  assert search.replayed == [(30, FINAL, t) for t in (90, 91, 92, 93)]
   ranked = json.loads((tmp_path / "ranked_grasps.json").read_text(encoding="utf-8"))
   assert [e["candidate_id"] for e in ranked] == [30, 10, 0, 20, 40]
   assert ranked[0]["failures"][FINAL] == {"lift: slipped": 10}
@@ -170,6 +168,67 @@ def test_the_candidates_of_every_stage_are_kept_for_the_report(tmp_path):
   assert sum(row["sampled"] for row in table.values()) == 1500
   assert sum(row.get("planned", 0) for row in table.values()) == len(c)
   assert lines[0].startswith("[stage 1 of 8: shape check, 0 min] starting") and "[stage 3 of 8: approach paths" in lines[-1]
+
+
+class _Trials:
+  def __init__(self, scale):
+    self.scale = scale
+
+  def __getitem__(self, rows):
+    return _Trials(self.scale[rows])
+
+  @staticmethod
+  def cat(parts):
+    return _Trials(torch.cat([p.scale for p in parts]))
+
+
+def test_every_trial_of_the_final_keeps_its_own_motion(tmp_path, monkeypatch):
+  """Over several waves and object sizes, and with the size it had. The real trial loop, without physics."""
+  n, sizes = 8, torch.tensor([0.9, 1.1]).repeat(4)
+  xml = "<mujoco><worldbody><body mocap='true'><geom size='.1'/></body><body><freejoint/><geom size='.1'/></body></worldbody></mujoco>"
+  model = mujoco.MjModel.from_xml_string(xml)
+  data = SimpleNamespace(qpos=torch.zeros(n, 7), mocap_pos=torch.zeros(n, 1, 3), mocap_quat=torch.ones(n, 1, 4))
+  # Another mesh for each size; here the mesh number is the size in percent.
+  fields = SimpleNamespace(
+    geom_dataid=(sizes * 100).round().int()[:, None].repeat(1, 2), geom_pos=torch.zeros(1, 2, 3), geom_quat=torch.zeros(1, 2, 4)
+  )
+  origins = torch.arange(n)[:, None] * torch.tensor([10.0, 0, 0])
+  env = SimpleNamespace(sim=SimpleNamespace(data=data, model=fields, mj_model=model), scene=SimpleNamespace(env_origins=origins))
+  sim = SimpleNamespace(num_envs=n, scale=sizes, env=env, step_dt=0.1, idle_trials=lambda: _Trials(sizes))
+  executor = SimpleNamespace(observers=[])
+
+  def run(grasps, openings, trials, active, shakes, approach):
+    for step in range(30):  # Moves for 10 steps: where to depends on the grasp and the trial.
+      data.qpos[:, 0] = origins[:, 0] + grasps[:, 0] + min(step, 10) * trials.scale
+      for observe in executor.observers:
+        observe()
+    ok = trials.scale < 1.0
+    words = lambda w: np.where(ok, "", w).astype(object)  # noqa: E731
+    values = {k: torch.zeros(n, w) if w > 1 else torch.zeros(n) for k, w in MEASUREMENTS.items()}
+    return SimpleNamespace(success=ok, valid=torch.ones(n, dtype=torch.bool), stage=words("lift"), reason=words("slipped"), data=values)
+
+  search = _search(tmp_path, RATES)
+  search.num_envs = n
+  monkeypatch.setattr("tabletop_sim.planning.discovery.Trials", _Trials)
+  monkeypatch.setattr(search, "simulation", lambda _: (sim, executor, SimpleNamespace(run=run)))
+  monkeypatch.setattr(search, "_planner", None)
+  poses = torch.zeros(3, 7)
+  poses[:, 0] = torch.tensor([0.1, 0.2, 0.3])
+  c = Candidates(torch.tensor([50, 60, 70]), poses, torch.full((3,), 0.05))
+  trials, jobs = _Trials(torch.tensor([0.9, 1.1, 1.1, 0.9, 1.1])), torch.cartesian_prod(torch.tensor([2, 0]), torch.arange(5))
+  search._run_jobs(COMBINED, True, c, trials, jobs)
+  assert not (tmp_path / TRIES).exists()  # Only the final's.
+  search._run_jobs(FINAL, True, c, trials, jobs)
+  assert len(list((tmp_path / TRIES).glob("*.npz"))) == 2 and executor.observers == []
+  for candidate, x in ((70, 0.3), (50, 0.1)):
+    assert failed_tries(tmp_path / TRIES, candidate) == [1, 2, 4]
+    for t, scale in enumerate(trials.scale.tolist()):
+      kept = load_try(tmp_path / TRIES, candidate, t)
+      assert kept["qpos"][[0, 1, -1], 0] == pytest.approx([x, x + scale, x + 10 * scale], abs=1e-4)
+      assert len(kept["qpos"]) == len(kept["mocap_pos"]) == 21  # A second after the last movement.
+      assert kept["geom_dataid"].tolist() == [round(100 * scale)] * 2
+      assert bool(kept["success"]) == (scale < 1) and str(kept["reason"]) == ("" if scale < 1 else "slipped")
+  assert load_try(tmp_path / TRIES, 60, 0) is None and failed_tries(tmp_path / TRIES, 60) == []
 
 
 def test_time_left_counts_waves_and_planning(tmp_path):

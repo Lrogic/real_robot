@@ -30,6 +30,7 @@ import os
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ from tabletop_sim.planning.attempt import MEASUREMENTS, STAGES, GraspAttempts, S
 from tabletop_sim.planning.config import PlanningConfig
 from tabletop_sim.planning.executor import TrajectoryExecutor
 from tabletop_sim.planning.planner import MotionPlanner, Plan, World, make_planner
-from tabletop_sim.planning.recording import Recorder
+from tabletop_sim.planning.recording import TRIES, Recorder
 from tabletop_sim.planning.release_starts import balanced
 from tabletop_sim.planning.robot_model import compose, invert
 from tabletop_sim.planning.sampling import Candidates, GeometricFilter, grasp_grid, sample_candidates
@@ -59,8 +60,6 @@ WEAKER_SHARE = 0.3
 """A finalist that failed this share of the shakes more than the best one holds clearly worse."""
 COPY_M, COPY_DEG = 0.005, 5.0
 """Grasps closer than this, with the same opening, are near copies."""
-REPLAYS = 4
-"""Failed trials of the winner's final that are simulated again and recorded, for the videos."""
 
 
 def plain(value: Any) -> Any:
@@ -383,7 +382,7 @@ class Discovery:
       self._enter(name, f"nothing, its {count} trials were done before")
       return state
     self._enter(name, f"{int((state['outcome'] == UNTESTED).sum())} trials of {len(jobs[:, 0].unique())} grasps")
-    sim, _, attempts = self.simulation(randomize)
+    sim, executor, attempts = self.simulation(randomize)
     n = sim.num_envs
     c = c.to(self.device)
     idle = sim.idle_trials()
@@ -415,17 +414,27 @@ class Discovery:
       source[e] = n + trial
       pick = torch.zeros(n, dtype=torch.long, device=self.device)
       pick[e] = trial
-      result = attempts.run(
-        c.grasps[row], c.openings[row], both[source], active,
-        shakes=None if shakes is None else shakes[pick],
-        approach=None if paths is None else self._approach(paths, row[: len(mine)], n),
-      )
+      # Of all finalists: the winner is not known yet, and a trial simulated again can end differently.
+      recorder = Recorder(sim, executor, e) if name == FINAL else None
+      with recorder or nullcontext():
+        result = attempts.run(
+          c.grasps[row], c.openings[row], both[source], active,
+          shakes=None if shakes is None else shakes[pick],
+          approach=None if paths is None else self._approach(paths, row[: len(mine)], n),
+        )
       envs_np = np.array(envs)
       success, valid = result.success.cpu().numpy()[envs_np], result.valid.cpu().numpy()[envs_np]
       state["outcome"][mine] = np.where(valid, success.astype(np.int8), INVALID)
       state["stage"][mine], state["reason"][mine] = result.stage[envs_np], result.reason[envs_np]
       for k, v in result.data.items():
         state[k][mine] = v.cpu().numpy()[envs_np]
+      if recorder is not None:
+        # Before the results, and named after the trials done: a killed job writes it again.
+        recorder.save_tries(self.output / TRIES, f"{count - len(pending):06d}", {
+          "candidate_id": c.ids[cand].cpu().numpy(), "trial": trial.cpu().numpy(), "success": success & valid,
+          "stage": state["stage"][mine], "reason": state["reason"][mine],
+          "grasp": c.grasps[cand].cpu().numpy(), "opening": c.openings[cand].cpu().numpy(),
+        })  # fmt: skip
       self._save(name, state)
       seconds = time.perf_counter() - t0
       before = self.timing.get(f"{name} trials", {}).copy()
@@ -559,22 +568,7 @@ class Discovery:
     summary = self._write(c, nominal, good, results, tested, finalists, best)
     self._enter("recordings", f"motions for the videos; the results are already in {self.output}")
     self._record(c, paths, nominal, good, finalists, best)
-    if best is not None and FINAL in results:
-      self._replay_failures(int(c.ids[best]), best, results[FINAL])
     return summary
-
-  def _replay_failures(self, candidate_id: int, best: int, final: tuple[np.ndarray, dict[str, np.ndarray]]) -> None:
-    """Record some failed trials of the winner, of as many kinds as there are."""
-    rows, data = final
-    k = int(np.flatnonzero(rows == best)[0])
-    failed = np.flatnonzero(data["outcome"][k] == FAILED)
-    kind = [f"{data['stage'][k][t]}: {data['reason'][k][t]}" for t in failed]
-    turn = [kind[:i].count(v) for i, v in enumerate(kind)]
-    for i in sorted(range(len(failed)), key=lambda i: turn[i])[:REPLAYS]:
-      t = int(failed[i])
-      if not (self.output / "visualizations" / "replays" / f"{candidate_id}_{FINAL}_{t}.npz").is_file():
-        self.log(f"recording final trial {t} of {candidate_id} again ({kind[i]})")
-        self.replay(candidate_id, FINAL, t)
 
   # Outputs.
 

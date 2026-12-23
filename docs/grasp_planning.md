@@ -154,9 +154,11 @@ the fingers close, is reported beside it.
 - `trial_results.npz`: every trial: `<test>/outcome` (-1 not run, 0 failed, 1 succeeded, 2 infeasible
   disturbance), `<test>/stage` and `reason` of the failure, slip, errors, achieved grasps.
 - `summary.json`: the funnel, failure counts and throughput. `resolved_configs/`: copies that load.
-- `visualizations/`. One trial again, as a video (needs the GPU):
-  `python scripts/visualize_grasps.py RUN replay --candidate ID --test combined --trial 3`.
-  It has the same start, noise and physics, but plans anew: a borderline trial can end differently.
+- `visualizations/`. `final_tries/` has the motion of every trial of the final, so the videos of the
+  winner's failures show what happened there. Any of them as a video, without a GPU:
+  `python scripts/visualize_grasps.py RUN replay --candidate ID --test final --trial 3`.
+  A trial of another test (`--test combined`) needs the GPU: it has the same start, noise and physics,
+  but plans anew, so a borderline trial can end differently.
 
 ## Release starts
 

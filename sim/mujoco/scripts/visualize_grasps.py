@@ -5,16 +5,16 @@
   python scripts/visualize_grasps.py RUN starts --dataset data/release_starts/tape_wxai.pt [--seed 0]
 
 RUN is discover_grasps.py's --output folder; the results go to RUN/visualizations. Without a list,
-everything but replay and starts is made. Needs no GPU, except for replay, which plans and
-simulates the trial again with cuRobo.
+everything but replay and starts is made. Needs no GPU, except for replay: the final's trials were
+recorded, any other trial is planned and simulated again with cuRobo.
 
   collision   the planner's geometry: convex parts of the objects (green), spheres of the robot
               (orange), the fingers (blue) and the carried object
   candidates  grasps sampled (grey), feasible with a plan (blue), and working (green)
   top         the arm at the best grasps
   failures    where the nominal attempts failed, one of each kind
-  videos      the recorded attempts: the best ones shaken after the lift, failures, and failed final
-              trials of the winner
+  videos      the recorded attempts: the best ones shaken after the lift, one failure of each kind, and
+              every trial of the final that the winner failed, as it happened there
 """
 
 from __future__ import annotations
@@ -25,9 +25,11 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import yaml
 
 from tabletop_sim.planning.config import PlanningConfig
 from tabletop_sim.planning.geometry import object_parts, pack_spheres
+from tabletop_sim.planning.recording import MODEL_FILE, TRIES, failed_tries, load_try
 from tabletop_sim.planning.rendering import (
   BLUE, GREEN, GREY, ORANGE, SceneRenderer, label, montage, recording_video, save_image,
 )  # fmt: skip
@@ -157,13 +159,36 @@ def failures(run: Run) -> None:
   at_grasp(run, [v[0] for v in kinds.values()], [f"{k} ({len(v)})" for k, v in kinds.items()], "failures.png")
 
 
+def video(run: Run, data, folder: Path, name: str) -> None:
+  file = run.out / "videos" / f"{name}.mp4"
+  recording_video(run.scene, data, folder / MODEL_FILE, file)
+  print(file)
+
+
+def final_try(run: Run, candidate: int, trial: int) -> bool:
+  """The video of a trial of the final, as it happened. False if the run did not record it."""
+  folder = run.folder / TRIES
+  data = load_try(folder, candidate, trial)
+  if data is None:
+    return False
+  end = "worked" if data["success"] else f"{data['stage']}_{data['reason']}"
+  video(run, data, folder, f"{candidate}_final_{trial}_{end}")
+  return True
+
+
 def videos(run: Run) -> None:
   for path in (*sorted((run.out / "recordings").glob("*.npz")), *sorted((run.out / "replays").glob("*.npz"))):
-    recording_video(run.scene, path, run.out / "videos" / f"{path.stem}.mp4")
-    print(run.out / "videos" / f"{path.stem}.mp4")
+    video(run, np.load(path, allow_pickle=False), path.parent, path.stem)
+  best = run.folder / "best_grasp.yaml"
+  if best.is_file():
+    winner = yaml.safe_load(best.read_text(encoding="utf-8"))["candidate_id"]
+    for trial in failed_tries(run.folder / TRIES, winner):
+      final_try(run, winner, trial)
 
 
 def replay(run: Run, args: argparse.Namespace) -> None:
+  if args.test == "final" and final_try(run, args.candidate, args.trial):
+    return
   from tabletop_sim.planning.discovery import Discovery
 
   configs = run.folder / "resolved_configs"
@@ -175,8 +200,7 @@ def replay(run: Run, args: argparse.Namespace) -> None:
     recording = search.replay(args.candidate, args.test, args.trial)
   finally:
     search.close()
-  recording_video(run.scene, recording, run.out / "videos" / f"{recording.stem}.mp4")
-  print(run.out / "videos" / f"{recording.stem}.mp4")
+  video(run, np.load(recording, allow_pickle=False), recording.parent, recording.stem)
 
 
 def starts(run: Run, args: argparse.Namespace) -> None:
