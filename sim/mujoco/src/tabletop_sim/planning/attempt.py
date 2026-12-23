@@ -132,10 +132,12 @@ class GraspAttempts:
     active: torch.Tensor | None = None,
     shakes: Shakes | None = None,
     approach: Plan | None = None,
+    shake_only: torch.Tensor | None = None,
   ) -> AttemptResult:
     """``grasps``: ``(N, 7)`` TCP poses in the object frame (nominal size); ``openings``: ``(N,)``
     total finger gap (m). Row k runs in env k from row k of ``trials``. ``approach``: plans made
-    before for these starts (from the ready pose)."""
+    before for these starts (from the ready pose). ``shake_only``: the envs that ``shakes`` are for
+    (all by default); the others wait."""
     sim, planner, executor, cfg = self.sim, self.planner, self.executor, self.cfg
     n, dev = sim.num_envs, sim.device
     alive = torch.ones(n, dtype=torch.bool, device=dev) if active is None else active.clone()
@@ -211,13 +213,13 @@ class GraspAttempts:
 
     if shakes is not None:
       tell("shaking")
-      alive_before = alive
-      feasible, shaken, why, measured = self._shake(shakes, alive)
+      who = alive if shake_only is None else alive & shake_only
+      feasible, shaken, why, measured = self._shake(shakes, who)
       for name, value in measured.items():
-        note(name, value, alive & feasible)
-      valid &= feasible | ~alive_before
-      fail(~feasible, "disturbance", INVALID_SHAKE)
-      fail(~shaken, "disturbance", why)
+        note(name, value, who & feasible)
+      valid &= feasible | ~who
+      fail(who & ~feasible, "disturbance", INVALID_SHAKE)
+      fail(who & ~shaken, "disturbance", why)
 
     tell("carrying")
     seen = sim.perceived(sim.object_pose, 2)

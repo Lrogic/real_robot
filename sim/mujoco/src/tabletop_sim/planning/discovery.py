@@ -577,7 +577,8 @@ class Discovery:
 
   def _record(self, c, paths, nominal, good, finalists, best) -> None:
     """Simulate a few nominal attempts again and keep their states for ``visualize_grasps.py``: the
-    finalists and other successes (shaken after the lift), and one failure of each kind."""
+    finalists and other successes (shaken after the lift), and one failure of each kind (not shaken,
+    or it would end there)."""
     folder = self.output / "visualizations" / "recordings"
     if not nominal or folder.is_dir():
       return
@@ -600,7 +601,8 @@ class Discovery:
       shakes = None
     with Recorder(sim, executor, torch.arange(len(rows), device=self.device)) as recorder:
       result = attempts.run(
-        pick.grasps, pick.openings, sim.nominal_trials(n), active, shakes, self._approach(paths, index[: len(rows)], n)
+        pick.grasps, pick.openings, sim.nominal_trials(n), active, shakes, self._approach(paths, index[: len(rows)], n),
+        shake_only=torch.arange(n, device=self.device) < shaken,
       )
     names, info = [], []
     for k, r in enumerate(rows):

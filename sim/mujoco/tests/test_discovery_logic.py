@@ -4,6 +4,7 @@ import json
 import math
 from collections import Counter
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ import torch
 import yaml
 
 from tabletop_sim.embodiments import get_embodiment
+from tabletop_sim.planning import attempt
 from tabletop_sim.planning.attempt import MEASUREMENTS, Shakes
 from tabletop_sim.planning.config import DisturbanceConfig, PlanningConfig
 from tabletop_sim.planning.discovery import COMBINED, DISTURBANCE, FINAL, PERCEPTION, WORKSPACE, Discovery, choose, success_rate
@@ -275,6 +277,38 @@ def test_shakes_that_were_not_possible_are_no_score(tmp_path):
   assert second["metrics"][DISTURBANCE] == {"passed": 4, "failed": 6, "not_possible": 0}
   report = (tmp_path / "report.txt").read_text(encoding="utf-8")
   assert "0/0/10" in report and "4/6/0" in report
+
+
+def test_only_the_chosen_envs_are_shaken(monkeypatch):
+  """The others go on to the transport, where they fail or succeed for their own reasons."""
+  n = 5
+  pose, zero, everyone = torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(n, 1), torch.zeros(n), torch.ones(n, dtype=torch.bool)
+  log = SimpleNamespace(finite=everyone, tracking_error=zero, robot_force=zero)
+  plan = Plan(everyone, torch.zeros(n, 2, 6), torch.full((n,), 2), 0.02, np.full(n, "", dtype=object))
+  sim = MagicMock(num_envs=n, device="cpu", object_pose=pose, tcp_pose=pose, carriage=zero, grasped=everyone)
+  sim.perceived.return_value = sim.grasp_pose.return_value = pose
+  sim.task.lift_threshold, sim.task.action.gripper_goal_time_s = 0.02, 0.5
+  executor = MagicMock(cfg=PlanningConfig().execution)
+  executor.hold.return_value = executor.follow_plan.return_value = log
+  goals = MagicMock(transport_goal_tolerance=SimpleNamespace(position_m=0.02, rotation_deg=10.0))
+  arrived = iter((everyone, torch.arange(n) != 4))
+
+  def carry(*_, **__):
+    ok = next(arrived)
+    why = np.where(ok.numpy(), "", "path").astype(object)
+    return SimpleNamespace(plan=plan, success=ok, slip_m=zero, slip_rad=zero, position_error=zero, rotation_error=zero, log=log, reason=why)
+
+  monkeypatch.setattr(attempt, "transport_held_object", carry)
+  monkeypatch.setattr(attempt, "nearby_goals", lambda *_: None)
+  attempts = attempt.GraspAttempts(sim, MagicMock(), executor, PlanningConfig(), goals)
+  # Env 0 has no possible shake, env 1 loses the object in it. As in the simulation, so do the idle ones.
+  feasible, held = torch.tensor([False, True, True, False, False]), torch.tensor([True, False, True, True, True])
+  why = np.where(held.numpy(), "", "dropped").astype(object)
+  monkeypatch.setattr(attempts, "_shake", lambda shakes, active: (feasible & active, held, why, {}))
+  result = attempts.run(pose, torch.full((n,), 0.04), MagicMock(), shakes=MagicMock(), approach=plan, shake_only=torch.arange(n) < 3)
+  assert result.stage.tolist() == ["disturbance", "disturbance", "", "", "transport"]
+  assert result.valid.tolist() == [False, True, True, True, True]
+  assert result.success.tolist() == [False, False, True, True, False]
 
 
 def test_shakes_leave_and_return_smoothly_within_their_ranges():
