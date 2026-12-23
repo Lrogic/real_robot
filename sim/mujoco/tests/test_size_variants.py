@@ -201,7 +201,7 @@ def test_support_surface_rejects(tmp_path, support, match):
 def test_support_surface_rejects_dynamic_or_tilted(tmp_path):
   data = _scene_dict(support_surface={"object": "table"})
   data["objects"][0]["dynamic"] = True
-  with pytest.raises(ConfigError, match="static box"):
+  with pytest.raises(ConfigError, match="static, colliding box"):
     load_scene_config(_write(tmp_path / "d.json", data))
   data = _scene_dict(support_surface={"object": "table"})
   s, c = math.sin(math.radians(15)), math.cos(math.radians(15))
