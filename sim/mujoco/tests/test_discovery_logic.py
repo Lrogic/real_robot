@@ -35,12 +35,12 @@ def test_every_failure_counts_and_infeasible_shakes_do_not():
   assert rate.tolist() == [0.5, 0.5, 0.0] and valid.tolist() == [4, 2, 0]
 
 
-def _data(rates, slips, n=100):
+def _data(rates, pushes, n=100):
   outcome = np.stack([(np.arange(n) < r * n).astype(int) for r in rates])
-  return {"outcome": outcome, "slip_m": np.repeat(np.array(slips)[:, None], n, 1)}
+  return {"outcome": outcome, "grasp_shift_m": np.repeat(np.array(pushes)[:, None], n, 1)}
 
 
-def test_best_grasp_is_the_highest_rate_and_slip_breaks_near_ties():
+def test_best_grasp_is_the_highest_rate_and_the_push_breaks_near_ties():
   rows = np.array([7, 8, 9])
   assert choose(rows, _data([0.6, 0.9, 0.7], [0.0, 0.005, 0.0])) == 8
   assert choose(rows, _data([0.6, 0.90, 0.89], [0.0, 0.005, 0.001])) == 9
@@ -50,13 +50,13 @@ def test_best_grasp_is_the_highest_rate_and_slip_breaks_near_ties():
 
 
 def test_shaking_decides_only_between_grasps_that_are_too_close_to_call():
-  rows, slips = np.array([7, 8, 9]), [0.001, 0.005, 0.0]
+  rows, pushes = np.array([7, 8, 9]), [0.001, 0.005, 0.0]
   shaken = np.stack([(np.arange(10) < n).astype(int) for n in (7, 10, 10)])
-  assert choose(rows, _data([0.95, 0.94, 0.80], slips), shaken) == 8
-  assert choose(rows, _data([0.95, 0.94, 0.80], slips), np.ones((3, 10), dtype=int)) == 7  # Then the slip.
+  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), shaken) == 8
+  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), np.ones((3, 10), dtype=int)) == 7  # Then the push.
   # One success of one shake that could be performed is no better than nine of ten.
   shaken = np.array([[1] * 9 + [0], [1] + [2] * 9, [2] * 10])
-  assert choose(rows, _data([0.95, 0.94, 0.80], slips), shaken) == 7
+  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), shaken) == 7
 
 
 class FakeDiscovery(Discovery):

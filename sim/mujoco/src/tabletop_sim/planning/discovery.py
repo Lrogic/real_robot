@@ -14,7 +14,7 @@ carries it to where the release policy takes over.
   disturbance  the same few, shaken after the lift with everything nominal
 
 The winner has the highest success rate in the final; of those too close to call, the one that held
-best when shaken, then the one that slipped least. The rates count every trial, failed grasps and
+best when shaken, then the one that pushed the object least while closing. The rates count every trial, failed grasps and
 plans included. The result is a grasp target for the grasp task's reward
 (``grasp_compatibility.target_file``); the rates never enter training.
 
@@ -814,8 +814,8 @@ def failure_counts(stage: np.ndarray, reason: np.ndarray) -> dict[str, int]:
 
 def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | None = None) -> int | None:
   """The candidate with the highest success rate. Among those within one standard error of it, the
-  one that did best when ``shaken`` (outcomes of the same rows), then the one whose object moved
-  least in the grip."""
+  one that did best when ``shaken`` (outcomes of the same rows), then the one that pushed the object
+  least while closing: the target is the TCP pose before, so a push costs the policy reward."""
   rate, valid = success_rate(data["outcome"])
   top = int(np.argmax(rate))
   if rate[top] == 0:
@@ -825,12 +825,12 @@ def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | N
   margin = max(math.sqrt(rate[top] * (1 - rate[top]) / n), 1 / n) + 1e-9
   close = np.flatnonzero(rate >= rate[top] - margin)
   won = data["outcome"] == SUCCEEDED
-  slip = [float(np.nanmean(data["slip_m"][k][won[k]])) if won[k].any() else math.inf for k in close]
+  push = [float(np.nanmean(data["grasp_shift_m"][k][won[k]])) if won[k].any() else math.inf for k in close]
   held = np.zeros(len(close))
   if shaken is not None:
     share, count = success_rate(shaken[close])
     held = (share * count + 1) / (count + 2)  # The same, for shakes the arm could not perform.
-  return int(rows[close[min(range(len(close)), key=lambda k: (-held[k], slip[k]))]])
+  return int(rows[close[min(range(len(close)), key=lambda k: (-held[k], push[k]))]])
 
 
 def format_table(rows: dict[str, Any]) -> str:
