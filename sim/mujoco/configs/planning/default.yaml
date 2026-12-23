@@ -80,11 +80,11 @@ grasp_sampling:
   lateral_samples: [5, 5]
   depth_samples: 5
 
-  # Directions around the object (8: every 45 deg), elevations of the approach (90: straight down,
-  # 0: horizontal), and turns of the gripper about it (4: every 90 deg).
-  azimuth_samples: 8
+  # Side the gripper comes from, around the object (0: world +x), elevation of the approach (90:
+  # straight down, 0: horizontal), and turn of the gripper about it (0: closes horizontally).
+  azimuths_deg: [0, 45, 90, 135, 180, 225, 270, 315]
   elevations_deg: [0, 30, 60, 90]
-  roll_samples: 4
+  rolls_deg: [0, 90, 180, 270]
 
   # Total gap between the finger pads before closing (m).
   gripper_openings_m: [0.024, 0.046, 0.080]

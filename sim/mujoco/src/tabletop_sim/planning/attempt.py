@@ -10,6 +10,7 @@ that perception, friction, actuator gains and joint friction.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -111,8 +112,11 @@ closed grasp's lift on, the disturbance's apart."""
 
 class GraspAttempts:
   def __init__(
-    self, sim: PlanningSim, planner: MotionPlanner, executor: TrajectoryExecutor, cfg: PlanningConfig, goals: GoalsConfig
+    self, sim: PlanningSim, planner: MotionPlanner, executor: TrajectoryExecutor, cfg: PlanningConfig, goals: GoalsConfig,
+    progress: Callable[[str], None] | None = None,
   ):
+    """``progress`` is told what the attempts do next and how many are still in."""
+    self.progress = progress
     self.sim, self.planner, self.executor, self.cfg = sim, planner, executor, cfg
     self.transport_goal = goals.require_transport_goal()
     ev, tol = cfg.grasp_evaluation, goals.transport_goal_tolerance
@@ -151,7 +155,12 @@ class GraspAttempts:
       reason[hit] = why if isinstance(why, str) else why[hit]
       alive = alive & ~where
 
+    def tell(doing: str) -> None:
+      if self.progress is not None:
+        self.progress(f"{doing}, {int(alive.sum())} of {int(active.sum())} still in")
+
     # Approach, with the gripper already at its opening.
+    tell("approaching")
     sim.start(trials)
     executor.reset()
     executor.command_gripper(torch.where(active, openings / 2, sim.carriage))
@@ -169,6 +178,7 @@ class GraspAttempts:
     fail(log.robot_force > max_force, "approach", ROBOT_HIT)
 
     # Close.
+    tell("closing")
     executor.command_gripper(sim.emb.gripper_closed, alive)
     log = executor.hold(sim.task.action.gripper_goal_time_s + cfg.grasp_evaluation.close_settle_s)
     grasped = sim.grasped
@@ -187,6 +197,7 @@ class GraspAttempts:
 
     # Lift to the grasp task's goal. That is a position: the object keeps its orientation, or turns
     # as little as the arm can manage.
+    tell("lifting")
     seen = sim.perceived(sim.object_pose, 1)
     lift = transport_held_object(
       sim, nearby_goals(sim.lift_goal, seen[:, 3:]), planner, executor, self.lift_limits, None, alive, seen,
@@ -199,6 +210,7 @@ class GraspAttempts:
     fail(~lift.success, "lift", lift.reason)
 
     if shakes is not None:
+      tell("shaking")
       alive_before = alive
       feasible, shaken, why, measured = self._shake(shakes, alive)
       for name, value in measured.items():
@@ -207,6 +219,7 @@ class GraspAttempts:
       fail(~feasible, "disturbance", INVALID_SHAKE)
       fail(~shaken, "disturbance", why)
 
+    tell("carrying")
     seen = sim.perceived(sim.object_pose, 2)
     moved = transport_held_object(
       sim, sim.goal_pose(self.transport_goal), planner, executor, self.transport_limits, None, alive, seen,

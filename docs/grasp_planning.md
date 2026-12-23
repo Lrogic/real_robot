@@ -140,6 +140,8 @@ the fingers close, is reported beside it.
 
 ### Results
 
+- The log (`tail -f` the job's `.out`) starts every line with the stage and the minutes so far, says how many trials of a
+  wave are still in at every step, and from round 1 on roughly how long the tests still take.
 - `report.txt`: read this first. How far the candidates came for every value of the grid, why trials failed, the tested
   grasps ranked, and where the time went.
 - `best_grasp.yaml`: object, `target_position`, `target_quaternion`, opening, success rates and how

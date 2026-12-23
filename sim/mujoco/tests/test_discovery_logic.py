@@ -2,18 +2,21 @@
 
 import json
 import math
+from collections import Counter
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 import yaml
 
-
+from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.planning.attempt import MEASUREMENTS, Shakes
 from tabletop_sim.planning.config import DisturbanceConfig, PlanningConfig
 from tabletop_sim.planning.discovery import COMBINED, DISTURBANCE, FINAL, PERCEPTION, WORKSPACE, Discovery, choose, success_rate
 from tabletop_sim.planning.release_starts import balanced, perturbed_goals
-from tabletop_sim.planning.robot_model import pose_error
+from tabletop_sim.planning.planner import Plan
+from tabletop_sim.planning.robot_model import pose_error, robot_model
 from tabletop_sim.planning.sampling import Candidates
 from tabletop_sim.scene.config import GraspCompatibilityConfig, load_grasp_configs, load_scene_config
 from tabletop_sim.scene.release_config import TransportGoalNoiseConfig, load_release_task_config
@@ -125,6 +128,53 @@ def test_two_rounds_and_shaking_select_the_grasp(tmp_path):
     assert data["combined/outcome"].shape == (5, 100) and len(data["grid/azimuth_deg"]) == 6
   report = (tmp_path / "report.txt").read_text(encoding="utf-8")
   assert "lift: slipped" in report and "elevation_deg" in report
+
+
+class EasyPlanner:
+  """Reaches every second grasp and finds a path to every third of those."""
+
+  def __init__(self, scene, *_):
+    self.robot, self.ready = robot_model(get_embodiment(scene.robot.embodiment)), torch.zeros(1, 6)
+
+  def update_world(self, world):
+    self.count = len(world.scale)
+
+  def solve_ik(self, tcp):
+    return SimpleNamespace(success=torch.arange(len(tcp)) % 2 == 0)
+
+  def plan_to_tcp_pose(self, start, tcp):
+    n = len(tcp)
+    ok = torch.arange(n) % 3 == 0
+    return Plan(ok, torch.zeros(n, 4, 6), torch.full((n,), 4), 0.02, np.full(n, "", dtype=object))
+
+
+def test_the_candidates_of_every_stage_are_kept_for_the_report(tmp_path):
+  scene, task = load_grasp_configs(FILES["scene"], FILES["grasp_task"])
+  cfg = PlanningConfig().with_overrides({"grasp_sampling.num_candidates": 1500})
+  lines = []
+  search = Discovery(
+    scene, task, load_release_task_config(FILES["release_task"]), cfg, tmp_path, "cpu", planner_factory=EasyPlanner, log=lines.append
+  )
+  found = search.find_plans()
+  ids, counts, c = found["ids"], found["counts"], found["candidates"]
+  assert [len(ids[k]) for k in ("sampled", "fits", "reachable")] == [counts[k] for k in ("sampled", "fits", "feasible")]
+  assert 0 < counts["planned"] == len(c) < counts["feasible"] < counts["fits"] < 1500
+  none = np.zeros(0, dtype=np.int64)
+  table = search._by_setting(c, none, none, none)["elevation_deg"]
+  assert sum(row["sampled"] for row in table.values()) == 1500
+  assert sum(row.get("planned", 0) for row in table.values()) == len(c)
+  assert lines[0].startswith("[stage 1 of 8: shape check, 0 min] starting") and "[stage 3 of 8: approach paths" in lines[-1]
+
+
+def test_time_left_counts_waves_and_planning(tmp_path):
+  search = _search(tmp_path, RATES)
+  search.num_envs, envs = 1000, Counter({0.9: 500, 1.1: 500})
+  assert search._time_left(Counter(), envs) is None
+  search._measure_pace(1000, 300.0, 200.0)  # 100 s to simulate a wave, 0.2 s of planning a trial.
+  search._measure_pace(10, 150.0, 50.0)  # Too small to replace it.
+  search._ahead = {FINAL: 1000, DISTURBANCE: 100}
+  # One more wave here, two of the final, one of shaking; 1120 trials.
+  assert search._time_left(Counter({0.9: 20}), envs) == pytest.approx(4 * 100 + 1120 * 0.2)
 
 
 def test_optional_filters_drop_grasps_before_the_combined_trials(tmp_path):

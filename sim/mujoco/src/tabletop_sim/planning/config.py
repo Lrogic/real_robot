@@ -139,22 +139,26 @@ class GraspSamplingConfig:
   lateral_samples: tuple[int, int] = (5, 5)
   """Positions across the object's extent along the closing direction and across the fingers."""
   depth_samples: int = 5
-  azimuth_samples: int = 8
-  """Directions around the object, evenly spaced from world +x at its nominal pose."""
+  azimuths_deg: tuple[float, ...] = (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0)
+  """Side the gripper comes from, around the object at its nominal pose; 0 is world +x."""
   elevations_deg: tuple[float, ...] = (0.0, 30.0, 60.0, 90.0)
   """Of the approach direction: 90 straight down, 0 horizontal, negative from below."""
-  roll_samples: int = 4
-  """Turns of the gripper about the approach direction, evenly spaced from closing horizontally."""
+  rolls_deg: tuple[float, ...] = (0.0, 90.0, 180.0, 270.0)
+  """Turns of the gripper about the approach direction; 0 closes horizontally."""
   gripper_openings_m: tuple[float, ...] = (0.024, 0.046, 0.080)
   """Total gap between the finger pads before closing (twice one carriage's position)."""
 
   def __post_init__(self) -> None:
     where = "planning.grasp_sampling"
-    _positive(where, self, "depth_samples", "azimuth_samples", "roll_samples")
+    _positive(where, self, "depth_samples")
     if self.num_candidates is not None:
       _positive(where, self, "num_candidates")
     if min(self.lateral_samples) < 1:
       raise ConfigError(f"{where}.lateral_samples must be positive, got {list(self.lateral_samples)}")
+    for name in ("azimuths_deg", "rolls_deg"):
+      angles = getattr(self, name)
+      if not angles or min(angles) < -360 or max(angles) > 360:
+        raise ConfigError(f"{where}.{name} must list angles in [-360, 360], got {list(angles)}")
     if not self.elevations_deg or min(self.elevations_deg) < -90 or max(self.elevations_deg) > 90:
       raise ConfigError(f"{where}.elevations_deg must list angles in [-90, 90], got {list(self.elevations_deg)}")
     if not self.gripper_openings_m or min(self.gripper_openings_m) <= 0:

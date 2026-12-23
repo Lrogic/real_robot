@@ -109,7 +109,10 @@ class Discovery:
     check_reference(scene)
     release_task.goals.require_transport_goal()
     self.scene, self.task, self.release, self.cfg = scene, grasp_task, release_task, cfg
-    self.output, self.device, self.num_envs, self.log = output, device, num_envs, log
+    self.output, self.device, self.num_envs, self._print = output, device, num_envs, log
+    self._started, self._stage = time.perf_counter(), ""
+    self._pace: tuple[int, float, float] | None = None
+    self._ahead: dict[str, int] = {}
     self._planner_factory = planner_factory
     self._files = files or {}
     self._planner: MotionPlanner | None = None
@@ -118,6 +121,57 @@ class Discovery:
     self.timing: dict[str, dict[str, float]] = {}
     self._work: dict[str, float] = {}
     self._resume_or_start()
+
+  # Progress.
+
+  def _stage_names(self) -> list[str]:
+    rob = self.cfg.robustness
+    names = {
+      "shape check": True,
+      "reach": True,
+      "reach at the goal": self.cfg.grasp_evaluation.preliminary_transport_ik,
+      "approach paths": True,
+      "nominal": True,
+      PERCEPTION: rob.perception_trials > 0,
+      WORKSPACE: rob.workspace_trials > 0,
+      COMBINED: True,
+      FINAL: rob.finalist_trials > 0,
+      DISTURBANCE: rob.disturbance.enabled,
+      "recordings": True,
+    }
+    return [k for k, used in names.items() if used]
+
+  def _enter(self, stage: str, what: str) -> None:
+    self._stage = stage
+    self.log(f"starting: {what}")
+
+  def log(self, message: str) -> None:
+    names = self._stage_names()
+    if self._stage in names:
+      label = {"nominal": "one full try", COMBINED: "round 1", FINAL: "round 2", DISTURBANCE: "shaking"}
+      at = f"stage {names.index(self._stage) + 1} of {len(names)}: {label.get(self._stage, self._stage)}"
+      message = f"[{at}, {(time.perf_counter() - self._started) / 60:.0f} min] {message}"
+    self._print(message)
+
+  def _measure_pace(self, count: int, seconds: float, planning: float) -> None:
+    """A wave of ``count`` trials took ``seconds``, of which ``planning`` in the planner. Simulating
+    takes the same however many envs are used; planning grows with the trials. The largest wave counts."""
+    if self._pace is None or count >= self._pace[0]:
+      self._pace = (count, max(seconds - planning, 0.0), planning / count)
+
+  def _time_left(self, sizes: Counter, envs: Counter) -> float | None:
+    """Rough seconds until the last trial, from the pace so far. ``sizes``, ``envs``: how many trials
+    are left in this test, and envs there are, of each object size."""
+    if self._pace is None:
+      return None
+    _, wave, trial = self._pace
+    waves = max((math.ceil(n / envs[size]) for size, n in sizes.items()), default=0)
+    trials = sum(sizes.values())
+    for name, count in self._ahead.items():
+      trials += count
+      # The sizes of randomized trials never fit the envs exactly.
+      waves += math.ceil(count / self.num_envs) + (name in (COMBINED, FINAL))
+    return waves * wave + trials * trial
 
   # Infrastructure.
 
@@ -158,11 +212,13 @@ class Discovery:
     if self._sim is None or self._sim[0] != randomize:
       if self._sim is not None:
         self._sim[1].close()
+      self.log(f"building the simulation of {self.num_envs} robots, {'randomized' if randomize else 'nominal'}")
       sim = PlanningSim(
         self.scene, self.task, self.num_envs, self.device, self.cfg.seed, randomize, self.cfg.robustness.difficulty
       )
       executor = TrajectoryExecutor(sim, self.cfg.execution)
-      self._sim = (randomize, sim, executor, GraspAttempts(sim, self.planner, executor, self.cfg, self.release.goals))
+      attempts = GraspAttempts(sim, self.planner, executor, self.cfg, self.release.goals, self.log)
+      self._sim = (randomize, sim, executor, attempts)
     return self._sim[1:]
 
   def close(self) -> None:
@@ -227,6 +283,7 @@ class Discovery:
     robot = self.planner.robot
     everything = sample_candidates(self.scene, robot, cfg.grasp_sampling, cfg.seed)
     counts: dict[str, int] = {"sampled": len(everything)}
+    self._enter("shape check", f"does the open gripper fit, {len(everything)} grasps")
     t0 = time.perf_counter()
     ok, dropped = GeometricFilter(self.scene, robot, cfg.grasp_evaluation, self.device)(everything)
     self._timed("geometric filter", len(everything), time.perf_counter() - t0)
@@ -236,6 +293,7 @@ class Discovery:
     self.log(f"geometry: {len(c)} of {len(everything)} fit; dropped {dropped}")
 
     planner = self.planner
+    self._enter("reach", f"can the arm get there without a collision, {len(c)} grasps")
     t0 = time.perf_counter()
     world = self._nominal_world(c.openings)
     tcp = compose(world.object_poses[self.scene.manipulated_object], c.grasps)
@@ -247,6 +305,7 @@ class Discovery:
     self.log(f"IK: {len(c)} reachable without collision")
 
     if cfg.grasp_evaluation.preliminary_transport_ik and len(c):
+      self._enter("reach at the goal", f"can the arm hold the object at the transport goal, {len(c)} grasps")
       goal = self._nominal_transport_goal().expand(len(c), 7)
       # The object rides in the gripper: the planner's world without it, then attached.
       world = self._nominal_world(c.openings)
@@ -264,14 +323,15 @@ class Discovery:
       self.log(f"preliminary transport IK: {len(c)} left")
 
     plans, keep = [], []
+    self._enter("approach paths", f"is there a path to the object, {len(c)} grasps")
     t0 = time.perf_counter()
     ready = planner.ready
-    for ids in torch.arange(len(c), device=self.device).split(8 * cfg.planner.batch_size):
-      planner.update_world(self._nominal_world(c.openings[ids]))
-      plan = planner.plan_to_tcp_pose(ready.expand(len(ids), -1), tcp[ids])
-      keep.append(ids[plan.success])
+    for part in torch.arange(len(c), device=self.device).split(8 * cfg.planner.batch_size):
+      planner.update_world(self._nominal_world(c.openings[part]))
+      plan = planner.plan_to_tcp_pose(ready.expand(len(part), -1), tcp[part])
+      keep.append(part[plan.success])
       plans += [plan.positions[i, : int(plan.steps[i])].cpu() for i in plan.success.nonzero().squeeze(-1).tolist()]
-      self.log(f"approach plans: {len(plans)} found for {int(ids[-1]) + 1} of {len(c)}")
+      self.log(f"approach plans: {len(plans)} found for {int(part[-1]) + 1} of {len(c)}")
     self._timed("approach plans", len(c), time.perf_counter() - t0)
     c = c[torch.cat(keep)] if keep else c
     counts["planned"] = len(c)
@@ -311,8 +371,11 @@ class Discovery:
       }
     if not np.array_equal(state["jobs"], jobs.numpy()):
       raise ValueError(f"{self.stages / name}.pt was made for other trials; use --restart")
+    self._ahead.pop(name, None)
     if not (state["outcome"] == UNTESTED).any():
+      self._enter(name, f"nothing, its {count} trials were done before")
       return state
+    self._enter(name, f"{int((state['outcome'] == UNTESTED).sum())} trials of {len(jobs[:, 0].unique())} grasps")
     sim, _, attempts = self.simulation(randomize)
     n = sim.num_envs
     c = c.to(self.device)
@@ -366,9 +429,14 @@ class Discovery:
         free, total = torch.cuda.mem_get_info()
         split += f"; {(total - free) / 2**30:.1f} of {total / 2**30:.1f} GiB of the GPU taken"
       tested = state["outcome"] != UNTESTED
+      left = ""
+      if name in TESTS:
+        self._measure_pace(len(mine), seconds, sum(spent.values()))
+        sizes = Counter(trial_size[int(jobs[j, 1])] for j in np.flatnonzero(~tested))
+        left = f"; roughly {self._time_left(sizes, Counter(env_size)) / 60:.0f} min of tests left"
       self.log(
         f"{name}: {int(tested.sum())}/{count} trials, {int((state['outcome'] == SUCCEEDED).sum())} succeeded "
-        f"({len(mine)} in {seconds:.0f} s{f', of which {split}' if split else ''})"
+        f"({len(mine)} in {seconds:.0f} s{f', of which {split}' if split else ''}){left}"
       )
     return state
 
@@ -451,6 +519,12 @@ class Discovery:
     left = tested
     plan = [(PERCEPTION, rob.perception_trials), (WORKSPACE, rob.workspace_trials)]
     plan.append((COMBINED, rob.combined_trials))
+    few = min(rob.finalists, len(tested))
+    self._ahead = {name: count * len(tested) for name, count in plan if count}
+    if few and rob.finalist_trials:
+      self._ahead[FINAL] = few * rob.finalist_trials
+    if few and rob.disturbance.enabled:
+      self._ahead[DISTURBANCE] = few * rob.disturbance.trials
     for name, count in plan:
       if count == 0 or len(left) == 0:
         continue
@@ -480,6 +554,7 @@ class Discovery:
         best = choose(finalists, {k: v[at] for k, v in decisive.items()}, shaken)
     # First, so that a crash in what follows costs no results.
     summary = self._write(c, nominal, good, results, tested, finalists, best)
+    self._enter("recordings", f"motions for the videos; the results are already in {self.output}")
     self._record(c, paths, nominal, good, finalists, best)
     if best is not None and FINAL in results:
       self._replay_failures(int(c.ids[best]), best, results[FINAL])

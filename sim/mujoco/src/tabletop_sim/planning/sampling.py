@@ -4,9 +4,9 @@ hopeless ones. Nothing here knows what the object is.
 A candidate is a TCP pose relative to the object plus the finger gap before closing. The candidates
 are every combination of
 
-  approach   the TCP's +x axis, from ``azimuth_samples`` sides at each of ``elevations_deg`` (world
+  approach   the TCP's +x axis, from the sides ``azimuths_deg`` at each of ``elevations_deg`` (world
              directions at the object's nominal pose: elevation 90 comes straight down)
-  roll       ``roll_samples`` turns of the fingers about it
+  roll       ``rolls_deg``, the turns of the fingers about it
   position   the object's vertices are projected onto the gripper's axes; the cell centres of the
              ``lateral_samples`` grid over their extent along the closing axis (TCP y) and across
              the fingers (TCP z), and ``depth_samples`` fingertip depths from the object's near end
@@ -70,9 +70,8 @@ def approach_rotation(azimuth: torch.Tensor, elevation: torch.Tensor, roll: torc
 @functools.lru_cache(maxsize=4)
 def grasp_grid(cfg: GraspSamplingConfig) -> dict[str, torch.Tensor]:
   """The settings of every candidate, by its id: angles (deg), grid cells and the opening (m)."""
-  turns = lambda n: [360.0 * k / n for k in range(n)]  # noqa: E731
   directions = torch.tensor(
-    [(a, e, r) for e in cfg.elevations_deg for a in turns(cfg.azimuth_samples) for r in turns(cfg.roll_samples)],
+    [(a, e, r) for e in cfg.elevations_deg for a in cfg.azimuths_deg for r in cfg.rolls_deg],
     dtype=torch.double,
   )
   R = approach_rotation(*torch.deg2rad(directions).T).flatten(1)
