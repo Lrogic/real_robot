@@ -71,7 +71,7 @@ class PlannerConfig:
   max_motion_s: float = 10.0
   """Longest single motion (an approach, a lift or a transport); a goal that needs longer is refused.
   The GPU holds this much of every path that is tried, whatever its length."""
-  arm_spheres: str = "rule"
+  arm_spheres: str = "curobo"
   """Where the arm links' spheres come from: ``rule`` (``robot_model.geom_spheres``) or ``curobo``
   (its fit, saved by ``scripts/fit_arm_spheres.py``)."""
   finger_spheres: int | None = None

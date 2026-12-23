@@ -6,14 +6,14 @@
 #
 # These steps, each reported as PASSED or FAILED at the end of the log:
 #   planner     scripts/check_planner.py: FK against MuJoCo, IK, plans, carried object, throughput,
-#               GPU memory
+#               GPU memory (results/check_planner: every path, and why the ones that touch something do)
 #   tests       the planner tests on the real cuRobo, and the physics tests of the planning modules
 #               (results/test_collisions: pictures and videos of what touched something in them)
 #   discovery   a small grasp discovery for the tape (results/check_tape)
 #   pictures    its pictures and videos
 #   carrying    its working grasps carried from 12 random starts each: what touches, and how far the arm
 #               runs beside its plan (results/check_tape_carrying)
-# If something fails, send back this log and results/check_tape/summary.json.
+# If something fails, send back this log, results/check_planner and results/check_tape/summary.json.
 
 #SBATCH --job-name=check_planning
 #SBATCH --account=st-sdutta10-1-gpu

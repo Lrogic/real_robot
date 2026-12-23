@@ -36,9 +36,9 @@ planner:
   # Longest single motion (an approach, a lift or a transport); longer ones are refused.
   max_motion_s: 10.0
 
-  # Spheres of the arm links. rule: along MuJoCo's collision shapes (54). curobo: its own fit (43),
-  # which covers them better but sticks out up to 11 mm (scripts/fit_arm_spheres.py).
-  arm_spheres: rule
+  # Spheres of the arm links. curobo: its own fit (43, scripts/fit_arm_spheres.py), which sticks out up
+  # to 11 mm. rule: along MuJoCo's collision shapes (54), which leaves out up to 14 mm of the wrist.
+  arm_spheres: curobo
 
   # Spheres that stand for each finger. null: spaced by a fixed rule (40 on the WXAI).
   finger_spheres: null

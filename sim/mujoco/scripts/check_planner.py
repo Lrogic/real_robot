@@ -1,16 +1,23 @@
 """Check the cuRobo planner on this machine before a long run (NVIDIA GPU; about 5 minutes).
 
-  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size N] [--memory]
+  python scripts/check_planner.py [--scene SCENE.yaml] [--release-task TASK.yaml] [--batch-size N] [--memory] [--output DIR]
 
 Compares cuRobo's forward kinematics with MuJoCo's, solves reachable and unreachable goals, checks
 the planned trajectories against MuJoCo's own collision shapes, carries the object to the transport
 goal, and reports the throughput, where the time goes and the GPU memory (--memory: held by which
 lines of cuRobo). Exits with 1 if a check fails.
+
+Writes to --output: paths.npz with every planned path (the arm's joints, how many samples of each row
+count, and what each problem was), and touches.json with every path that touches the scene by MuJoCo's
+shapes: what, where, how deep, and how far the planner's own spheres of that part were from the scene
+there. If that is at least what cuRobo had to keep, the spheres leave a piece of the part out; if it is
+less, cuRobo accepted a path that its own spheres do not allow.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections import Counter
@@ -19,12 +26,13 @@ from pathlib import Path
 import mujoco
 import numpy as np
 import torch
+from mjlab.utils.lab_api.math import quat_apply
 
 from tabletop_sim.planning.config import load_planning_config
-from tabletop_sim.planning.contacts import RealShapes, path_gaps
-from tabletop_sim.planning.planner import IK, World, make_planner
+from tabletop_sim.planning.contacts import FINGER_NAMES, PLAN_STRIDE, RealShapes, path_gaps
+from tabletop_sim.planning.planner import IK, MotionPlanner, World, make_planner
 from tabletop_sim.planning.rendering import SceneRenderer
-from tabletop_sim.planning.robot_model import TCP_LINK, RobotModel, compose, invert, pose_error
+from tabletop_sim.planning.robot_model import FINGER_LINKS, TCP_LINK, RobotModel, compose, invert, pose_error
 from tabletop_sim.planning.transport import plan_transport, symmetric_goals
 from tabletop_sim.scene.config import load_scene_config
 from tabletop_sim.scene.release_config import load_release_task_config
@@ -32,6 +40,7 @@ from tabletop_sim.scene.validation import pose_matrix
 from tabletop_sim.tasks.common.mdp.symmetry import goal_in_world
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+FINGER_BODIES = dict(zip(("carriage_left", "carriage_right"), FINGER_LINKS))
 failures: list[str] = []
 
 
@@ -56,17 +65,61 @@ def mujoco_tcp(robot: RobotModel, q: np.ndarray) -> np.ndarray:
   return np.array(out)
 
 
-def real_touches(shapes: RealShapes, paths: list[np.ndarray], held: list | None = None) -> tuple[int, str]:
-  """How many joint paths touch the scene by MuJoCo's collision shapes, and what touches how deep.
-  Contacts of the arm with itself are not looked at."""
-  worst = []
+def sphere_clearance(planner: MotionPlanner, world: World, q: np.ndarray, part: str) -> float:
+  """How far (m) the planner's spheres of a ``part`` (``Gap.part``) are from the scene at posture ``q``,
+  without any margin. ``world`` holds one problem."""
+  # Set and put back by hand: update_world would let go of the carried object.
+  before = planner.world, planner.margin
+  planner.world, planner.margin = world, 0.0
+  ids = torch.zeros(1, dtype=torch.long, device=planner.device)
+  row = torch.tensor(q, dtype=torch.float, device=planner.device)[None]
+  link = {v: k for k, v in FINGER_NAMES.items()}.get(part, part)
+  links = planner.robot.link_poses(row)
+  if link in FINGER_BODIES:
+    frame, s = links[:, -1], planner.gripper_spheres(ids, None)[FINGER_BODIES[link]]
+  elif link in planner.robot.link_names:
+    frame, s = links[:, planner.robot.link_names.index(link)], planner.arm_spheres(ids, None)[link]
+  else:
+    frame, s = planner.robot.tcp_pose(row), planner.gripper_spheres(ids, None)["held"]
+  centers = frame[:, None, :3] + quat_apply(frame[:, None, 3:].expand(-1, s.shape[1], 4), s[..., :3])
+  clear = (planner.world_distance(centers, ids) - s[..., 3])[s[..., 3] > 0].min().item()
+  planner.world, planner.margin = before
+  return clear
+
+
+def explain(planner: MotionPlanner, world: World, touches: list[tuple[int, int, object]], paths: list[np.ndarray], what: str) -> list[dict]:
+  """For touches.json: every touching path, and whether the planner's spheres could show the contact."""
+  out = []
+  for i, k, gap in touches:
+    clear = sphere_clearance(planner, world, paths[i][k], gap.part)
+    arm = gap.part in planner.robot.link_names or gap.part == FINGER_NAMES["link_6"]
+    asked = max(planner.margin, planner.cfg.collision_margin_m if arm else 0.0)
+    out.append({
+      "check": what, "path": i, "sample": k, "of_samples": len(paths[i]), "part": gap.part, "obstacle": gap.obstacle,
+      "deep_mm": round(-gap.distance * 1e3, 2), "spheres_clear_mm": round(clear * 1e3, 2), "asked_mm": round(asked * 1e3, 2),
+      "spheres_miss_it": clear >= asked - 5e-4, "point": gap.point, "joints": paths[i][k].tolist(),
+    })  # fmt: skip
+  if out:
+    missed = sum(t["spheres_miss_it"] for t in out)
+    print(f"      {missed} of {len(out)}: the spheres leave that piece out; {len(out) - missed}: cuRobo accepted what its spheres do not allow")
+  for t in sorted(out, key=lambda t: -t["deep_mm"])[:20]:
+    print(f"      path {t['path']}, sample {t['sample']} of {t['of_samples']}: {t['part']} {t['deep_mm']} mm into {t['obstacle']}; "
+          f"its spheres {t['spheres_clear_mm']} mm clear, {t['asked_mm']} asked")  # fmt: skip
+  return out
+
+
+def real_touches(shapes: RealShapes, paths: list[np.ndarray], held: list | None = None) -> tuple[list[tuple[int, int, object]], str]:
+  """The joint paths that touch the scene by MuJoCo's collision shapes: which, at which sample, and the
+  deepest gap; and that in words. Contacts of the arm with itself are not looked at."""
+  touches = []
   for i, path in enumerate(paths):
-    gap = min((g for _, g in path_gaps(shapes, path, None if held is None else held[i])), key=lambda g: g.distance)
+    k, gap = min(path_gaps(shapes, path, None if held is None else held[i]), key=lambda x: x[1].distance)
     if gap.distance < 0:
-      worst.append(gap)
+      touches.append((i, k, gap))
+  worst = [gap for _, _, gap in touches]
   names = Counter(f"{g.part} on {g.obstacle}" for g in worst)
   deepest = max((-g.distance for g in worst), default=0.0) * 1e3
-  return len(worst), f"{len(worst)} of {len(paths)} touch, by {deepest:.1f} mm at most {dict(names) if names else ''}"
+  return touches, f"{len(worst)} of {len(paths)} touch, by {deepest:.1f} mm at most {dict(names) if names else ''}"
 
 
 def memory_by_line(snapshot: dict) -> tuple[Counter[str], Counter[str]]:
@@ -120,6 +173,7 @@ def main() -> None:
   p.add_argument("--release-task", type=Path, default=CONFIGS / "release/tasks/tape/release_tape.yaml")
   p.add_argument("--batch-size", type=int, help="overrides planner.batch_size")
   p.add_argument("--problems", type=int, default=256)
+  p.add_argument("--output", type=Path, default=Path("results/check_planner"))
   p.add_argument("--memory", action="store_true", help="list what holds the GPU memory")
   p.add_argument("--device", default="cuda:0")
   args = p.parse_args()
@@ -191,8 +245,11 @@ def main() -> None:
         f"{int(ik.success.sum())} of {k}, {k / seconds:.0f}/s, largest error {e[:, :3].norm(dim=-1).max() * 1e3:.2f} mm")  # fmt: skip
   shapes.set_arm(robot.ready, carriage)
   found = ik.joints[ik.success].cpu().numpy().astype(float)
-  touch, detail = real_touches(shapes, list(found[:, None]))
-  check("IK solutions touch nothing in MuJoCo", touch <= 0.03 * len(found), detail)
+  saved, touching = {"ik_joints": found, "ik_goals": goals[ik.success].cpu().numpy(), "joint_names": np.array(robot.joint_names)}, []
+  postures = list(found[:, None])
+  touches, detail = real_touches(shapes, postures)
+  check("IK solutions touch nothing in MuJoCo", len(touches) <= 0.03 * len(found), detail)
+  touching += explain(planner, nominal_world(1, carriage), touches, postures, "ik")
 
   start = planner.ready.expand(k, -1)
   t0 = time.perf_counter()
@@ -201,9 +258,13 @@ def main() -> None:
   check("plans from the ready pose", plan.success.float().mean().item() > 0.8,
         f"{int(plan.success.sum())} of {k}, {k / seconds:.1f}/s, mean duration "
         f"{plan.duration[plan.success].mean():.2f} s, failures {dict(Counter(plan.reason[plan.reason != '']))}")  # fmt: skip
-  paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::2] for i in plan.success.nonzero().squeeze(-1).tolist()]
-  touch, detail = real_touches(shapes, paths)
-  check("planned paths touch nothing in MuJoCo", touch <= 0.05 * len(paths), detail)
+  rows = plan.success.nonzero().squeeze(-1).tolist()
+  paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::PLAN_STRIDE] for i in rows]
+  touches, detail = real_touches(shapes, paths)
+  check("planned paths touch nothing in MuJoCo", len(touches) <= 0.05 * len(paths), detail)
+  touching += explain(planner, nominal_world(1, carriage), touches, paths, "path")
+  saved |= {"path_joints": plan.positions[rows].cpu().numpy(), "path_samples": plan.steps[rows].cpu().numpy(),
+            "path_goals": goals[rows].cpu().numpy(), "path_carriage": carriage, "dt": plan.dt}  # fmt: skip
   v = plan.positions.diff(dim=1).abs().amax((0, 1)) / plan.dt
   top = torch.tensor(robot.velocity_limits, device=dev) * cfg.velocity_scale
   check("planned speeds", bool((v <= 1.02 * top).all()), f"{[round(x, 2) for x in v.tolist()]} of {[round(x, 2) for x in top.tolist()]} rad/s")
@@ -243,13 +304,22 @@ def main() -> None:
   if bool(found.any()):
     shapes.set_arm(robot.ready, 0.01)
     rows = found.nonzero().squeeze(-1).tolist()
-    paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::2] for i in rows]
+    paths = [plan.positions[i, : int(plan.steps[i])].cpu().numpy().astype(float)[::PLAN_STRIDE] for i in rows]
     in_tcp = [(T[:3, 3], T[:3, :3]) for T in (pose_matrix(tuple(held[i].tolist())) for i in rows)]
-    touch, detail = real_touches(shapes, paths, in_tcp)
-    check("carrying touches nothing in MuJoCo", touch <= 0.05 * len(paths), detail)
+    touches, detail = real_touches(shapes, paths, in_tcp)
+    check("carrying touches nothing in MuJoCo", len(touches) <= 0.05 * len(paths), detail)
+    for t in touches:  # One at a time: each holds the object differently.
+      planner.tcp_to_object = held[rows[t[0]]][None]
+      touching += explain(planner, nominal_world(1, 0.01), [t], paths, "carry")
+    saved |= {"carry_joints": plan.positions[rows].cpu().numpy(), "carry_samples": plan.steps[rows].cpu().numpy(),
+              "carry_tcp_to_object": held[rows].cpu().numpy(), "carry_carriage": 0.01}  # fmt: skip
     end = compose(robot.tcp_pose(plan.positions[:, -1]), held)
     e = pose_error(end, goals_k[torch.arange(m, device=dev), chosen])[found]
     check("carried objects arrive", e[:, :3].norm(dim=-1).max().item() < 0.006, f"largest error {e[:, :3].norm(dim=-1).max() * 1e3:.2f} mm")
+  args.output.mkdir(parents=True, exist_ok=True)
+  np.savez_compressed(args.output / "paths.npz", **saved)
+  (args.output / "touches.json").write_text(json.dumps({"arm_spheres": cfg.arm_spheres, "touches": touching}, indent=1), encoding="utf-8")
+  print(f"saved every path to {args.output}")
   spent, count = planner.seconds, planner.problems
   print(f"\ntime: loading worlds {spent['world']:.1f} s, IK {spent['ik']:.1f} s for {count['ik']} goals, "
         f"planning {spent['plan']:.1f} s for {count['plan']} goals")  # fmt: skip

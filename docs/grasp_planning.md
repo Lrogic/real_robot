@@ -180,7 +180,8 @@ scene or physics ranges.
   are 5 mm smaller for the scene, because it stands on the table.
 - **cuRobo's own sphere fit** (MorphIt; runs on the CPU too) takes the count as a maximum and prefers few large spheres. Compared on
   2026-12-22, tape scene, 6000 random postures against MuJoCo's contacts: for the arm links it misses 1 of 1809 collisions
-  with 43 spheres, the rule 12 with 54; it refuses 1.3% of the free postures, the rule 0.7%. `arm_spheres: curobo` uses it. On a finger
+  with 43 spheres, the rule 12 with 54; it refuses 1.3% of the free postures, the rule 0.7%. The rule leaves out up to 14 mm of the
+  wrist (`link_5`) and 12 mm of the gripper body, more than the 5 mm margin; the fit 3 and 5 mm. So `arm_spheres` is `curobo`. On a finger
   it gives 6 spheres that stick out 10 mm on each side, on the tape 26 that stick out 14 mm, and it fills the cup, so those keep ours.
 - **GPU memory.** Measured on a 32 GB V100 (2026-12-22): `batch_size` 8 took 9.1 GiB, 16 took 16.7, 32 did not fit, and 16
   was no faster than 8, so 8 is the default. What holds it is not known yet: `check_planner.py --memory` lists it by the
@@ -226,7 +227,8 @@ Nothing attaches the object to the gripper in MuJoCo.
 
   Every plan that ended in a hit was clear there, by 8 to 17 mm. Extra clearance for the fingers (which never touched) or
   cuRobo's spheres for the arm changed nothing. So `velocity_scale` is 0.25, and `carrying_margin_m` 2 cm covers the worst
-  case. The two together have not been run on Sockeye yet. Commanding the joints ahead of the path by their expected lag
+  case. With both, 87 of 89 transports arrived and none hit anything (worst 18 mm beside the path; the other two
+  slipped or were dropped). Commanding the joints ahead of the path by their expected lag
   did not clearly help in three transports.
 - **A transport goal must be clear of the scene by more than `carrying_margin_m`**, or no plan exists. The tape's is 27 mm
   clear; about 28% of its perturbed goals (`transport_goal_noise`) are not clear enough, so start generation uses
