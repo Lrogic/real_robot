@@ -3,9 +3,10 @@
 # Manipulated object poses [x, y, z, qw, qx, qy, qz] (m) in the scene's reference_object frame.
 goals:
   # Held object, just before the release policy takes over: in front of the tip of the middle peg that points
-  # to the robot's left, the handle's opening lined up with the peg, 26 mm clear of the tree. From here it
+  # to the robot's left, the handle's opening lined up with the peg, 35 mm clear of the tree (31 mm for the
+  # largest mug), more than the planner's carrying_margin_m. From here it
   # slides on along the peg, (0, 0.87, 0.49), with 3.8 mm to spare around it.
-  transport_goal_pose: [-0.0189, 0.1449, 0.062, 0.8237, 0.2231, -0.506, -0.1252]
+  transport_goal_pose: [-0.0189, 0.1580, 0.0694, 0.8237, 0.2231, -0.506, -0.1252]
 
   # Object after the release: a pose in which the mug came to rest on the peg in simulation.
   release_goal_pose: [-0.0089, 0.0478, 0.0035, 0.8042, 0.0523, -0.5886, -0.0641]
