@@ -1,0 +1,187 @@
+# Hang the mug by its handle on the mug tree. This file lists every option.
+
+# Manipulated object poses [x, y, z, qw, qx, qy, qz] (m) in the scene's reference_object frame.
+goals:
+  # Held object, just before the release policy takes over: in front of the tip of the middle peg that points
+  # to the robot's left, the handle's opening lined up with the peg, 26 mm clear of the tree. From here it
+  # slides on along the peg, (0, 0.87, 0.49), with 3.8 mm to spare around it.
+  transport_goal_pose: [-0.0189, 0.1449, 0.062, 0.8237, 0.2231, -0.506, -0.1252]
+
+  # Object after the release: a pose in which the mug came to rest on the peg in simulation.
+  release_goal_pose: [-0.0089, 0.0478, 0.0035, 0.8042, 0.0523, -0.5886, -0.0641]
+
+  # How far the object may end from the requested destination.
+  transport_goal_tolerance:
+    position_m: 0.02
+    rotation_deg: 10.0
+
+# The start-state dataset, made by scripts/generate_release_starts.py with this scene and task.
+start:
+  dataset: ../../../../data/release_starts/mug_tree_wxai.pt
+
+  # Added to the transport goal before planning: N(0, std) per axis of the reference frame, clipped at
+  # clip_sigma std; the rotation is about the object's own origin. The release goal does not move.
+  transport_goal_noise:
+    position_std_m: [0.01, 0.01, 0.01]
+    rotation_std_deg: [5.0, 5.0, 5.0]
+    clip_sigma: 2.0
+
+  # Control steps waited after the transport, uniform in [lo, hi].
+  settle_steps_range: [0, 10]
+
+# Carriage speed (m/s) above which w_gripper_speed applies.
+gripper_speed_threshold: 0.5
+w_gripper_speed: 0.0
+
+# Arm joints past their soft limits.
+w_joint_pos_limits: -10.0
+
+# Each change of the open/close command.
+w_gripper_switch: 0.0
+
+# Smoothness penalties, scaled by the curriculum difficulty: squared joint speeds, and the change
+# of the clipped arm action between steps.
+w_joint_vel: -0.5
+w_action_rate: -0.5
+reward_normalization: 10.0
+
+# Critic only.
+include_is_grasped_obs: true
+
+# Grasped: both fingers push with at least this force (N), within this angle (deg) of the closing
+# axis, and the gripper is at most this closed (0 open, 1 closed).
+grasp_min_force: 0.2
+grasp_max_angle_deg: 60.0
+grasp_max_closure: 0.99
+
+# Reward weights are divided by reward_normalization.
+# Place: 1 - tanh(place_pos_scale (1/m) * distance + place_rot_scale (1/rad) * angle).
+w_place: 1.0
+place_pos_scale: 30.0
+place_rot_scale: 2.0
+
+# Released: within these tolerances (m, deg), no finger contact, gripper at most release_max_closure
+# closed (0 open, 1 closed), object still.
+w_released: 5.0
+release_pos_tol: 0.02
+# A mug let go on the peg comes to rest up to about 15 deg from the goal.
+release_rot_tol_deg: 20.0
+release_max_closure: 0.5
+
+# Retreat, once released. height: TCP above the object centre (m); distance: TCP from it in any
+# direction (m).
+w_retreat: 1.0
+retreat_mode: distance
+retreat_height: 0.05
+retreat_distance: 0.1
+
+# Robot touching the support surface or a reference object, and reference objects moved from
+# their start (1/m, 1/rad).
+w_robot_collision: -1.0
+w_support_disturb: -1.0
+disturb_pos_scale: 50.0
+disturb_rot_scale: 5.0
+
+# Dropped or toppled.
+w_terminated: -2.5
+
+# Score of each opening: stillness (1/(m/s), 1/(rad/s)) and closeness to the goal (1/m, 1/rad).
+release_stillness_speed_scale: 11.0
+release_stillness_spin_scale: 0.5
+release_latch_open: true
+release_closeness_pos_scale: 30.0
+release_closeness_rot_scale: 2.0
+
+# Terminations: the object this far (m) below its goal and not grasped; a reference object past this
+# tilt (deg) or displacement (m).
+drop_below_goal_m: 0.03
+topple_tilt_deg: 30.0
+topple_displacement_m: 0.03
+
+# Error of the goal the actor sees: one draw per episode, robot base frame.
+goal_pose_noise:
+  enabled: true
+  translation_std_m: [0.003, 0.003, 0.002]
+  rotation_std_deg: [2.0, 2.0, 2.0]
+  translation_clip_sigma: 2.0
+  rotation_clip_sigma: 2.0
+
+# sim_dt: physics step (s).
+timing:
+  sim_dt: 0.002
+  control_hz: 10.0
+  episode_steps: 150
+
+# Per step at |action| = 1: TCP translation (m) and rotation (rad), joint and carriage deltas
+# (rad, m; other action spaces). gripper_goal_time_s: closure time (s). command_delay_s: s.
+action:
+  ee_pos_scale: 0.02
+  ee_rot_scale: 0.1
+  joint_delta_scale: 0.1
+  gripper_delta_scale: 0.01
+  gripper_goal_time_s: 0.5
+  ee_goal_interpolation: true
+  command_delay_s: 0.0
+
+# Ranges at curriculum difficulty 1, drawn at every reset. Object placement is in the scene file.
+domain_randomization:
+  # Actuator kp and damping multipliers.
+  stiffness_damping_enabled: true
+  stiffness_scale_range: [0.8, 1.2]
+  damping_scale_range: [0.8, 1.2]
+
+  # Each env keeps one isotropic size factor for the whole run. Off: the tree keeps its
+  # size, and the handle's opening (about 15 mm) is only a little wider than the peg.
+  object_size_variants:
+    enabled: false
+    scales: [
+      0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0,
+      1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.07, 1.08, 1.09, 1.1,
+    ]
+
+  # [sliding, torsional, rolling] of each contact pair, and their log-uniform multipliers.
+  friction:
+    enabled: true
+    gripper_object: [1.0, 0.005, 0.0005]
+    table_object: [1.0, 0.005, 0.0001]
+    sliding_scale_range: [0.7, 1.3]
+    torsional_scale_range: [0.7, 1.3]
+    rolling_scale_range: [0.7, 1.3]
+    support_object: [0.5, 0.005, 0.0001]
+
+  # Error of the object pose the actor sees, robot base frame, clipped at +-clip_sigma std.
+  object_pose_noise:
+    # One draw per episode.
+    persistent_bias:
+      enabled: true
+      translation_std_m: [0.003, 0.003, 0.002]
+      rotation_std_deg: [2.0, 2.0, 2.0]
+      translation_clip_sigma: 2.0
+      rotation_clip_sigma: 2.0
+
+    # One draw per control step.
+    per_step:
+      enabled: true
+      translation_std_m: [0.0015, 0.0015, 0.0015]
+      rotation_std_deg: [1.5, 1.5, 1.5]
+      translation_clip_sigma: 2.0
+      rotation_clip_sigma: 2.0
+
+  # Arm joint dry friction multipliers.
+  joint_friction:
+    enabled: true
+    scale_range: [0.7, 1.3]
+
+  # Age (s) of the pose the actor sees; probability that a control step keeps the previous goal.
+  object_pose_delay_s: 0.0
+  action_hold_probability: 0.0
+
+# Difficulty rises when the mean completed-episode metric beats performance_threshold.
+curriculum:
+  enabled: true
+  metric_name: released_frac
+  initial_difficulty: 0.0
+  max_difficulty: 1.0
+  difficulty_increment: 0.05
+  performance_threshold: 0.4
+  min_completed_episodes: 5000

@@ -7,6 +7,8 @@
 # Defaults to the tape. Another task, without editing the file:
 #   SCENE=configs/scenes/... GRASP_TASK=configs/grasp/tasks/... RELEASE_TASK=configs/release/tasks/... \
 #       OUTPUT=results/<name> sbatch .../discover_grasps.sh
+# CARRYING_MARGIN=0.015 (m) replaces the planning file's where the transport goal leaves less room; EXTRA adds
+# other options of the script, e.g. EXTRA=--debug for a small run.
 #
 # To start it only if the check of the planner passes:
 #   sbatch --dependency=afterok:$(sbatch --parsable .../check_planning.sh) .../discover_grasps.sh
@@ -36,6 +38,8 @@ PLANNING=${PLANNING:-configs/planning/default.yaml}
 OUTPUT=${OUTPUT:-results/tape_hang}
 NUM_ENVS=${NUM_ENVS:-1024}
 CANDIDATES=${CANDIDATES:-}      # empty: the planning file's
+CARRYING_MARGIN=${CARRYING_MARGIN:-}
+EXTRA=${EXTRA:-}
 
 ALLOC=st-sdutta10-1
 REPO=/scratch/$ALLOC/$USER/real_robot
@@ -61,7 +65,8 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
 python -u scripts/discover_grasps.py \
     --scene "$SCENE" --grasp-task "$GRASP_TASK" --release-task "$RELEASE_TASK" --planning "$PLANNING" \
-    --output "$OUTPUT" --num-envs "$NUM_ENVS" ${CANDIDATES:+--candidates "$CANDIDATES"}
+    --output "$OUTPUT" --num-envs "$NUM_ENVS" ${CANDIDATES:+--candidates "$CANDIDATES"} \
+    ${CARRYING_MARGIN:+--carrying-margin "$CARRYING_MARGIN"} $EXTRA
 python scripts/visualize_grasps.py "$OUTPUT"
 
 echo "finished $(date)"

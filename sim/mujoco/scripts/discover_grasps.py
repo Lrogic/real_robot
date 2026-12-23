@@ -49,6 +49,7 @@ def parse_args() -> argparse.Namespace:
   p.add_argument("--num-envs", type=int, help="simulated together (default 1024; 64 with --debug)")
   p.add_argument("--candidates", type=int, help="overrides grasp_sampling.num_candidates")
   p.add_argument("--batch-size", type=int, help="overrides planner.batch_size (GPU memory)")
+  p.add_argument("--carrying-margin", type=float, metavar="M", help="overrides planner.carrying_margin_m, for a tight transport goal")
   p.add_argument("--seed", type=int)
   p.add_argument("--debug", action="store_true", help="a small run: few candidates and trials")
   p.add_argument("--restart", action="store_true", help="discard what --output holds of an earlier run")
@@ -66,6 +67,7 @@ def main() -> None:
     cfg = cfg.with_overrides(DEBUG)
   cfg = cfg.with_overrides({
     "grasp_sampling.num_candidates": args.candidates, "planner.batch_size": args.batch_size, "seed": args.seed,
+    "planner.carrying_margin_m": args.carrying_margin,
   })  # fmt: skip
   if args.restart:
     for name in OWN_FILES:
