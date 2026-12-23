@@ -345,7 +345,7 @@ def test_cup_tasks_differ_only_in_the_compatibility_block_and_reach():
     assert d.pop("w_reach") == 0.0, name  # the coarse terms replace reach
     assert d == base, name
     assert c["enabled"] and c["symmetry"] == "spin_z" and c["weight"] == 0.5
-    assert c["closed_gripper_factor"] == 0.25
+    assert c["closed_gripper_factor"] == 1.0  # gate off since round 5
     assert (c["fine_position_scale"], c["fine_rotation_scale"]) == (30.0, 1.5)
     assert (c["fine_fraction"], c["coarse_position_scale"], c["coarse_rotation_scale"]) == (0.5, 5.0, 0.5)
     assert (c["position_weight"], c["rotation_weight"], c["joint_weight"]) == (0.25, 0.25, 0.5)
@@ -379,12 +379,12 @@ def test_gated_reward_is_the_reward_times_the_gate(monkeypatch):
 def test_gate_goes_only_to_the_reward_and_only_when_on():
   """The reward gets the gate and is_grasped's parameters; the metrics stay the ungated pose
   measure. With the factor at 1 the reward's parameters are the metric's."""
-  task = load_task_config(CUP_TASKS / "grasp_cup_10hz_right_rim.json")
-  rewards, metrics = _terms_of(task)
+  ungated = load_task_config(CUP_TASKS / "grasp_cup_10hz_right_rim.json")
+  gated = replace(ungated, grasp_compatibility=replace(ungated.grasp_compatibility, closed_gripper_factor=0.25))
+  rewards, metrics = _terms_of(gated)
   params = rewards["grasp_compatibility"].params
   assert params["closed_gripper_factor"] == 0.25 and "gripper_cfg" in params and "sensor_names" in params
   assert "closed_gripper_factor" not in metrics["grasp_compatibility"].params
-  ungated = replace(task, grasp_compatibility=replace(task.grasp_compatibility, closed_gripper_factor=1.0))
   rewards, metrics = _terms_of(ungated)
   assert rewards["grasp_compatibility"].params.keys() == metrics["grasp_compatibility"].params.keys()
 
