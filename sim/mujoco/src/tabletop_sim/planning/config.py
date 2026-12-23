@@ -230,7 +230,7 @@ class RobustnessConfig:
   """Pose noise, placement, physics and sizes together, for every candidate on the shortlist."""
   difficulty: float = 1.0
   """Curriculum difficulty of the pose noise and the physics ranges."""
-  max_candidates: int = 100
+  max_candidates: int = 200
   """The shortlist: of more nominal successes, those that moved the object least, without near copies."""
   closing_weight: float = 2.0
   """How much moving the object while the fingers close counts there, against slipping in the grip later."""

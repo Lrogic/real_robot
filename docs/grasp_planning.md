@@ -113,7 +113,7 @@ with a handle, a front or an opening on one side.
 | IK | A collision-free arm posture within the policies' soft joint limits. Optional: one at the transport goal too (`preliminary_transport_ik`). | cuRobo |
 | plan | Ready pose → open gripper at the grasp. No pre-grasp point, approach direction or straight line. The object stays an obstacle. | cuRobo |
 | nominal | Close, lift to the grasp task's goal, hold, transport, all physical. | MuJoCo + cuRobo |
-| shortlist | Of more than 100 that worked, the 100 with the lowest score: 2 × how far the object moved while the fingers closed + how far it slipped in the grip afterwards (1 deg counts as 1 mm). Near copies of a better grasp (5 mm, 5 deg, same gap) are skipped. | `discovery.py` |
+| shortlist | Of more than 200 that worked, the 200 with the lowest score: 2 × how far the object moved while the fingers closed + how far it slipped in the grip afterwards (1 deg counts as 1 mm). Near copies of a better grasp (5 mm, 5 deg, same gap) are skipped. | `discovery.py` |
 | combined | 20 trials each with the grasp task's pose noise (the planner aims at the perceived object), the scene's placement ranges, the physics ranges and the size variants. | MuJoCo + cuRobo |
 | final | The best 10 again on 100 combined trials of their own. | |
 | disturbance | The same 10: 10 trials of shaking after the lift, then transport, everything else nominal. | |

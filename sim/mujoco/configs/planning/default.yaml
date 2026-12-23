@@ -108,7 +108,7 @@ grasp_evaluation:
 robustness:
   # The shortlist: of more nominal successes, the ones with the lowest score, without near copies. Score:
   # closing_weight * movement while the fingers close + slip in the grip after that (1 deg counts as 1 mm).
-  max_candidates: 100
+  max_candidates: 200
   closing_weight: 2.0
 
   # Round 1, every candidate on the shortlist: pose noise, object placement, physics and sizes together.
