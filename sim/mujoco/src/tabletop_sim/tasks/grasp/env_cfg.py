@@ -135,14 +135,10 @@ def _rewards(task: TaskConfig, ent: common_cfg.Entities) -> dict[str, RewardTerm
     **common_cfg.smoothness_rewards(task, ent),
   }
   if task.grasp_compatibility.enabled:
-    params = compat_params(task, ent)
-    gate = task.grasp_compatibility.closed_gripper_factor
-    if gate < 1.0:  # the gripper gate needs is_grasped's parameters
-      params = {**params, "closed_gripper_factor": gate, **ent.grasp_params(task)}
     rewards["grasp_compatibility"] = RewardTermCfg(
       func=common_mdp.grasp_compatibility.grasp_compatibility,
       weight=task.grasp_compatibility.weight / n,
-      params=params,
+      params=compat_params(task, ent),
     )
   if task.w_table_contact != 0:
     rewards["table_contact"] = RewardTermCfg(

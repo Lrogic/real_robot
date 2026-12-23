@@ -933,17 +933,8 @@ class GraspCompatibilityConfig:
     r_rot = f (1 - tanh(fine_rotation_scale * e_R)) + (1 - f) (1 - tanh(coarse_rotation_scale * e_R))
     r = position_weight * r_pos + rotation_weight * r_rot + joint_weight * r_pos * r_rot
 
-  with f = ``fine_fraction`` (1: the fine scales only), added every step with weight
-  ``weight / reward_normalization``. The reward (not the ``grasp_compatibility`` metric) is then
-  scaled by the gripper gate
-
-    g = 1                                   while the object is grasped (``is_grasped``)
-    g = c + (1 - c) * opening_fraction      otherwise
-
-  with c = ``closed_gripper_factor`` and opening_fraction = 1 - ``gripper_closure`` (0 closed,
-  1 open): a closed gripper holding nothing is never a grasp, so it keeps only a share c.
-  c = 1 (the default) is no gate. Disabled (the default) leaves the rewards and metrics exactly
-  as without it."""
+  with f = ``fine_fraction`` (1: the fine scales only), added every step, ungated, with weight ``weight / reward_normalization``. Disabled (the
+  default) leaves the rewards and metrics exactly as without it."""
 
   enabled: bool = False
   weight: float = 0.5
@@ -968,9 +959,6 @@ class GraspCompatibilityConfig:
   position_weight: float = 0.25
   rotation_weight: float = 0.25
   joint_weight: float = 0.5
-  closed_gripper_factor: float = 1.0
-  """Share of the reward a fully closed gripper keeps while nothing is grasped, in [0, 1];
-  1: no gripper gate."""
 
   def __post_init__(self) -> None:
     where = "task.grasp_compatibility"
@@ -980,14 +968,13 @@ class GraspCompatibilityConfig:
       raise ConfigError(f"{where}.symmetry must be one of {GRASP_SYMMETRIES}, got {self.symmetry!r}")
     for name in (
       "weight", "fine_position_scale", "fine_rotation_scale", "position_weight", "rotation_weight", "joint_weight",
-      "fine_fraction", "coarse_position_scale", "coarse_rotation_scale", "closed_gripper_factor",
+      "fine_fraction", "coarse_position_scale", "coarse_rotation_scale",
     ):
       value = getattr(self, name)
       if not (math.isfinite(value) and value >= 0):
         raise ConfigError(f"{where}.{name} must be finite and nonnegative, got {value}")
-    for name in ("fine_fraction", "closed_gripper_factor"):
-      if getattr(self, name) > 1:
-        raise ConfigError(f"{where}.{name} must be in [0, 1], got {getattr(self, name)}")
+    if self.fine_fraction > 1:
+      raise ConfigError(f"{where}.fine_fraction must be in [0, 1], got {self.fine_fraction}")
 
   @classmethod
   def from_dict(cls, data: Any) -> GraspCompatibilityConfig:

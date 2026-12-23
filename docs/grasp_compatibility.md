@@ -22,18 +22,7 @@ e_R   = 2 acos(clamp(|<q_rel, q*>|, 0, 1)) computed as 2 atan2(|v|, |w|) of q*^-
 r_pos = f (1 - tanh(30 e_p))  + (1 - f) (1 - tanh(5 e_p))      fine + coarse
 r_rot = f (1 - tanh(1.5 e_R)) + (1 - f) (1 - tanh(0.5 e_R))
 r     = 0.25 r_pos + 0.25 r_rot + 0.5 r_pos r_rot
-gate  = 1                               if the object is grasped (is_grasped)
-        c + (1 - c) (1 - closure)       otherwise; closure 0 open, 1 closed
-reward = gate r                         (the grasp_compatibility metric is the ungated r)
 ```
-
-c is `closed_gripper_factor` (1, no gate, in every task; round 4 used 0.25 in the cup variants). For a
-parallel-jaw gripper the object sits between the fingers at any grasp pose, so a closed gripper
-holding nothing is never at a grasp, whatever the object: it keeps only the share c. The gate
-scales with the opening instead of a threshold, so it needs no tuning to the object's width
-(the cup's front grasp needs about 65 mm, a rim pinch 4 mm). c > 0 leaves a closed gripper
-some approach signal, and closing on the object loses nothing once the grasp registers.
-`reach` is not gated.
 
 f is `fine_fraction` (0.5 in the cup tasks; the default 1 is the fine terms alone), and the
 scales are `fine_position_scale`, `fine_rotation_scale`, `coarse_position_scale` and
@@ -222,19 +211,14 @@ collapsed. A closed gripper cannot reach a rim target (the wall would be between
 fingertips), and getting there takes opening, rising, crossing the wall and descending, each of
 which lowers the reward on its own. Neither the weight nor 8192 envs changed this.
 
-Round 4 (2026-12-22): `closed_gripper_factor` 0.25 in all four variants, `weight` 0.5 in all four
-(the right rim's round-3 value). At the round-3 hover the gated reward is 0.19 closed against 0.77
-open. All five tasks once, plus two more right-rim seeds.
+Round 4 (2026-12-22) tried a gripper gate: the compatibility reward scaled by
+c + (1 - c) * opening (c 0.25) until a grasp registered. The rims then hovered at their targets
+with the gripper open (left rim about 0.6 cm off) but never closed, since closing cost reward
+before it paid; only front and the baseline grasped. The gate was removed (it was in commits
+ccf8ef1 to cf6288a).
 
-Round 4 result: the gate kept the gripper open (mean gate about 0.998) and the rims hovered at
-their targets open (left rim and right rim seed 1 at `grasp_compatibility` 0.89, about 0.6 cm
-off) but never closed: all three right-rim seeds, the left rim and the near rim had
-`grasped_frac` 0 at iteration 200, with entropy collapsing. Closing cost up to 75% of the
-compatibility reward until a grasp registered, so the random closes that found the grasp in
-round 2 were punished away. Front (0.90) and the baseline (0.92) grasped.
-
-Round 5 (2026-12-23): the round-2 reward (coarse + fine, `w_reach` 0, no gate) with `weight` 0.5
-in all four variants.
+Round 5 (2026-12-23): the round-2 reward (coarse + fine, `w_reach` 0) with `weight` 0.5 in all
+four variants.
 
 ## Training and playback
 
