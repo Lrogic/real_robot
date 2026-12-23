@@ -47,15 +47,13 @@ class PlannerConfig:
   collision_margin_m: float = 0.005
   """Extra clearance of the arm links and the gripper body from the scene. The fingers have none: a
   grasp needs them this close to things."""
-  held_object_margin_m: float = 0.010
-  """The same for the held object, but only in the transport: a lift starts on the table. The spheres
-  leave parts of the object out (up to 8 mm of the tape roll with 100), which this covers too."""
-  finger_margin_m: float = 0.0
-  """The same for the fingers, in the transport only: there they hold the object already and need not
-  come close to anything else."""
-  velocity_scale: float = 0.5
-  """Of the embodiment's ``joint_velocity_limits``."""
-  acceleration_scale: float = 0.5
+  carrying_margin_m: float = 0.020
+  """The same for the arm, the fingers and the held object in the transport, where the arm runs up to
+  2 cm beside its plan at the speed below. Not in a lift, which starts on the table. A transport goal
+  must be clear of the scene by more than this."""
+  velocity_scale: float = 0.25
+  """Of the embodiment's ``joint_velocity_limits``. At 0.5 the arm ran up to 4 cm beside its plan."""
+  acceleration_scale: float = 0.125
   max_acceleration: float = 15.0
   """rad/s^2 at scale 1. cuRobo's default for its arms; not measured on this one."""
   max_jerk: float = 500.0
@@ -91,7 +89,7 @@ class PlannerConfig:
       raise ConfigError(f"{where}.backend must be one of {BACKENDS}, got {self.backend!r}")
     if self.arm_spheres not in ARM_SPHERES:
       raise ConfigError(f"{where}.arm_spheres must be one of {ARM_SPHERES}, got {self.arm_spheres!r}")
-    _positive(where, self, "collision_margin_m", "held_object_margin_m", "finger_margin_m", zero=True)
+    _positive(where, self, "collision_margin_m", "carrying_margin_m", zero=True)
     _positive(
       where, self, "max_acceleration", "max_jerk", "max_attempts", "timeout_s", "batch_size", "ik_seeds",
       "trajopt_seeds", "position_tolerance_m", "rotation_tolerance_deg", "interpolation_dt_s",

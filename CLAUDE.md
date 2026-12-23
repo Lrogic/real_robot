@@ -46,7 +46,7 @@ python -m pytest tests/test_reward_terms.py -k NAME     # single test
 
 # Grasp-aware motion planning (env wxai_planning, needs CUDA; docs/grasp_planning.md). Both continue an interrupted run.
 python scripts/check_planner.py                         # cuRobo against MuJoCo; exit 1 on a failure
-python scripts/check_transport.py --output results/check_transport --variant now|fingers|fingers_arm|fingers_slow   # what carrying touches; --report compares
+python scripts/check_transport.py --output results/check_transport --variant default|full_speed|small_margin   # what carrying touches; --report compares
 python scripts/discover_grasps.py --scene configs/scenes/tape/tabletop_tape_box_ruler_wxai.yaml \
     --grasp-task configs/grasp/tasks/tape/grasp_tape_10hz.yaml --release-task configs/release/tasks/tape/release_tape.yaml \
     --output results/tape_hang [--debug]                # writes best_grasp.yaml, for a grasp task's grasp_compatibility.target_file

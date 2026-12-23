@@ -26,6 +26,8 @@ RECORD_SUBSTEPS = 5
 """Physics steps between recorded states (10 ms)."""
 PLAN_STRIDE = 2
 """Every how many samples of a plan are measured (0.04 s)."""
+NUDGES_M = np.array([[0, 0, 0], *(s * np.array(v) for s in (1e-5, 1e-4) for v in ((1, 0.7, 0.4), (-1, -0.7, -0.4), (0.3, -1, 0.8), (-0.6, 0.5, -1)))])
+"""Tried in turn where MuJoCo gives a distance of 0 (``RealShapes._distance``)."""
 ROBOT, OBJECT = "robot", "object"
 RED = (0.9, 0.1, 0.1, 1.0)
 FINGER_NAMES = {"carriage_left": "left finger", "carriage_right": "right finger", "link_6": "gripper body"}
@@ -113,17 +115,48 @@ class RealShapes:
           best, points = distance, (segment[:3] + segment[3:]) / 2
     return Gap(float(best), part, obstacle, tuple(float(v) for v in points))
 
-  def _distance(self, a: int, b: int, cutoff: float, segment: np.ndarray) -> float:
-    """``mj_geomDistance``, which for boxes and meshes several cm apart returns exactly 0 now and then
-    (2 % of the box pairs near the table, MuJoCo 3.11). Moving one by 0.01 mm gives the right value."""
+  def _reach(self, g: int, axis: np.ndarray) -> tuple[float, float]:
+    """The interval a shape covers along a unit ``axis`` (world)."""
     m, d = self.model, self.data
-    distance = mujoco.mj_geomDistance(m, d, a, b, cutoff, segment)
-    if distance != 0:
-      return distance
-    kept = d.geom_xpos[a].copy()
-    for step in (1e-5, -1e-5, 1e-4):
-      d.geom_xpos[a] = kept + step * np.array([1.0, 0.7, 0.4])
+    at, turn = float(axis @ d.geom_xpos[g]), d.geom_xmat[g].reshape(3, 3)
+    local, size, kind = turn.T @ axis, m.geom_size[g], m.geom_type[g]
+    if kind == mujoco.mjtGeom.mjGEOM_MESH:
+      k = m.geom_dataid[g]
+      along = m.mesh_vert[m.mesh_vertadr[k] : m.mesh_vertadr[k] + m.mesh_vertnum[k]] @ local
+      return at + float(along.min()), at + float(along.max())
+    if kind == mujoco.mjtGeom.mjGEOM_BOX:
+      half = float(np.abs(local) @ size)
+    elif kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+      half = float(size[0])
+    elif kind == mujoco.mjtGeom.mjGEOM_CAPSULE:
+      half = float(size[0] + abs(local[2]) * size[1])
+    elif kind == mujoco.mjtGeom.mjGEOM_CYLINDER:
+      half = float(np.hypot(local[0], local[1]) * size[0] + abs(local[2]) * size[1])
+    else:
+      raise NotImplementedError(f"collision shape of type {kind}")
+    return at - half, at + half
+
+  def _apart(self, a: int, b: int, axis: np.ndarray) -> float:
+    """The gap between two convex shapes along ``axis``: positive proves that they do not touch."""
+    length = float(np.linalg.norm(axis))
+    if length < 1e-9:
+      return -np.inf
+    (a0, a1), (b0, b1) = self._reach(a, axis / length), self._reach(b, axis / length)
+    return max(b0 - a1, a0 - b1)
+
+  def _distance(self, a: int, b: int, cutoff: float, segment: np.ndarray) -> float:
+    """``mj_geomDistance``, corrected. For boxes and meshes that are apart, MuJoCo 3.11 now and then
+    returns 0 (2 % of the box pairs near the table), or the distance with the sign of an overlap (1 in
+    5000 for the tape near the box). An overlap is believed only if no gap shows along the line between
+    the two points it gives; after a 0, moving one shape by 0.01 mm gives the right value."""
+    m, d = self.model, self.data
+    kept, distance = d.geom_xpos[a].copy(), 0.0
+    for nudge in NUDGES_M:
+      d.geom_xpos[a] = kept + nudge
       distance = mujoco.mj_geomDistance(m, d, a, b, cutoff, segment)
+      if distance < 0:
+        gap = self._apart(a, b, segment[3:] - segment[:3])
+        distance = min(gap, cutoff) if gap > 0 else distance
       if distance != 0:
         break
     d.geom_xpos[a] = kept
@@ -176,6 +209,8 @@ class Motion:
   last: int
   held: np.ndarray
   """Per env: the object was in the gripper when it began."""
+  start: tuple[np.ndarray, np.ndarray, np.ndarray]
+  """The states it began from, like ``Recorder.states`` but for one moment."""
 
 
 class TracedExecutor(TrajectoryExecutor):
@@ -199,8 +234,11 @@ class TracedExecutor(TrajectoryExecutor):
 
   def follow_plan(self, plan: Plan, **kwargs) -> MotionLog:
     first, held = len(self.forces), self.sim.grasped.cpu().numpy()
+    now = Recorder(self.sim, self, self.recorder.envs)
+    now._observe()
+    start = tuple(s[0] for s in now.states())
     log = super().follow_plan(plan, **kwargs)
-    self.motions.append(Motion(plan, first, len(self.forces), held))
+    self.motions.append(Motion(plan, first, len(self.forces), held, start))
     return log
 
 
@@ -225,7 +263,7 @@ class CollisionReport:
     begin = motion.first * self.per_step
     plan = motion.plan.positions[env, : int(motion.plan.steps[env])].cpu().numpy().astype(float)
     kept = np.unique(np.append(np.arange(0, len(plan), PLAN_STRIDE), len(plan) - 1))
-    self._pose(max(begin - 1, 0), env)
+    shapes.set_state(*(s[env] for s in motion.start))
     held = shapes.object_in_tcp() if motion.held[env] else None
     planned = {(g.part, g.obstacle): g for _, g in path_gaps(shapes, plan[kept], held)}
     closest = min(planned.values(), key=lambda g: g.distance)
@@ -265,7 +303,7 @@ class CollisionReport:
       "seconds": (frame - begin) * self.dt, "motion_seconds": (motion.last - motion.first) * self.per_step * self.dt,
       "control_steps": int((v > self.limit).sum()),
       "planned_gap_mm": None if before is None else before.distance * 1e3,
-      "planned_touch": before is not None and before.distance <= 0,
+      "planned_touch": before is not None and before.distance < 0,
       "off_path_mm": distance_to_path(tcp, path) * 1e3,
       "point": gap.point, "frame": frame,
     }  # fmt: skip

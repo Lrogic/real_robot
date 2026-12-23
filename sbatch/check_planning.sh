@@ -11,6 +11,8 @@
 #               (results/test_collisions: pictures and videos of what touched something in them)
 #   discovery   a small grasp discovery for the tape (results/check_tape)
 #   pictures    its pictures and videos
+#   carrying    its working grasps carried from 12 random starts each: what touches, and how far the arm
+#               runs beside its plan (results/check_tape_carrying)
 # If something fails, send back this log and results/check_tape/summary.json.
 
 #SBATCH --job-name=check_planning
@@ -68,6 +70,8 @@ step discovery python -u scripts/discover_grasps.py --debug --restart \
     --release-task configs/release/tasks/tape/release_tape.yaml \
     --output results/check_tape
 step pictures python scripts/visualize_grasps.py results/check_tape
+step carrying python -u scripts/check_transport.py --output results/check_tape_carrying --variant default --report \
+    --grasps results/check_tape
 
 echo; echo "finished $(date)"
 printf "$SUMMARY"

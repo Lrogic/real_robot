@@ -74,6 +74,27 @@ def test_no_false_touches_above_the_table(posed):
   assert seen > 200 and raw_zeros > 0
 
 
+def test_no_false_overlaps_of_the_tape_and_the_box(posed):
+  """MuJoCo's query gives some shapes that are apart the distance of an overlap."""
+  view, shapes = posed
+  m, d, rng, segment = shapes.model, shapes.data, np.random.default_rng(0), np.zeros(6)
+  box = d.body("box_ruler/box_ruler").xpos.copy()
+  a, raw = shapes._object, 0
+  before = d.qpos.copy()
+  for _ in range(2500):
+    q = rng.normal(size=4)
+    d.qpos[a : a + 7] = np.r_[box + rng.uniform([-0.2, -0.2, -0.15], [0.2, 0.35, 0.25]), q / np.linalg.norm(q)]
+    shapes._update()
+    for g in shapes._shapes["tape"]:
+      for o in shapes._shapes["box_ruler"]:
+        between = d.geom_xpos[o] - d.geom_xpos[g]
+        if shapes._apart(g, o, between) > 1e-3:  # Proven apart, without the query.
+          raw += mujoco.mj_geomDistance(m, d, g, o, CUTOFF_M, segment) <= 0
+          assert shapes._distance(g, o, CUTOFF_M, segment) > 0
+  shapes.set_state(before, view.data.mocap_pos, view.data.mocap_quat)
+  assert raw > 0
+
+
 def test_path_gaps_find_where_a_path_comes_closest(posed):
   view, shapes = posed
   ready = np.asarray(view.robot.ready, dtype=float)

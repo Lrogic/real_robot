@@ -102,10 +102,8 @@ class MotionPlanner(ABC):
     self.world: World | None = None
     self.tcp_to_object: torch.Tensor | None = None
     """``(N, 7)`` pose of the carried object in the TCP frame; None when nothing is carried."""
-    self.held_margin = 0.0
-    """Extra clearance (m) of the carried object."""
-    self.finger_margin = 0.0
-    """The same of the fingers that carry it."""
+    self.margin = 0.0
+    """Extra clearance (m) of the arm, the fingers and the carried object while one is carried."""
 
   # World.
 
@@ -116,17 +114,17 @@ class MotionPlanner(ABC):
     self.world = world
     self.detach_object()
 
-  def attach_object(self, tcp_to_object: torch.Tensor, margin: float = 0.0, finger_margin: float = 0.0) -> None:
-    """The object moves with the gripper from now on, ``margin`` (m) clear of everything else, and the
-    fingers ``finger_margin``. Where they are closer than that at the start of a motion, the margin
-    gives way (``gripper_spheres``)."""
+  def attach_object(self, tcp_to_object: torch.Tensor, margin: float = 0.0) -> None:
+    """The object moves with the gripper from now on. It, the fingers and the arm stay ``margin`` (m)
+    clear of the scene. Where they are closer than that at the start of a motion, the margin gives way
+    (``gripper_spheres``, ``arm_spheres``)."""
     assert self.world is not None
     if len(tcp_to_object) != len(self.world):
       raise ValueError(f"{len(tcp_to_object)} grasps for {len(self.world)} worlds")
-    self.tcp_to_object, self.held_margin, self.finger_margin = tcp_to_object, margin, finger_margin
+    self.tcp_to_object, self.margin = tcp_to_object, margin
 
   def detach_object(self) -> None:
-    self.tcp_to_object, self.held_margin, self.finger_margin = None, 0.0, 0.0
+    self.tcp_to_object, self.margin = None, 0.0
 
   @property
   def _obstacles(self) -> list[str]:
@@ -158,7 +156,7 @@ class MotionPlanner(ABC):
     s = self._held_spheres
     centers = s[None, :, :3] * scale[:, None, None]
     centers = pose[:, None, :3] + quat_apply(pose[:, None, 3:].expand(-1, len(s), 4), centers)
-    radius = torch.where(s[:, 3] > 0, s[:, 3], 0) * scale[:, None] + self.held_margin
+    radius = torch.where(s[:, 3] > 0, s[:, 3], 0) * scale[:, None] + self.margin
     radius = torch.where(s[:, 3] > 0, radius, s[:, 3])
     return torch.cat((centers, radius[..., None]), -1)
 
@@ -175,7 +173,7 @@ class MotionPlanner(ABC):
     for k, name in enumerate(FINGER_LINKS):
       s = torch.tensor(self.robot.spheres[name], dtype=torch.float, device=self.device).expand(len(ids), -1, 4).clone()
       s[..., :3] += shift[:, k, None]
-      s[..., 3] += self.finger_margin
+      s[..., 3] += self.margin
       out[name] = s
     held = self.held_spheres(ids)
     if held is not None:
@@ -190,6 +188,25 @@ class MotionPlanner(ABC):
       room = self.world_distance(centers, ids) - CONTACT_CLEARANCE_M
       radius = torch.minimum(s[..., 3], room)
       s[..., 3] = torch.where(radius > 2e-4, radius, -100.0)
+    return out
+
+  def arm_spheres(self, ids: torch.Tensor, start: torch.Tensor | None, always: float = 0.0) -> dict[str, torch.Tensor]:
+    """``(n, S, 4)`` spheres of the moving arm links in their own frames, grown by the margin, or by
+    ``always`` (m) if that is more. With a ``start``, those that are closer to an obstacle there keep
+    only the distance they have, but no less than ``always``."""
+    links = None if start is None else self.robot.link_poses(start)
+    out = {}
+    for k, name in enumerate(self.robot.link_names[1:], 1):
+      if name not in self.robot.spheres:
+        continue
+      s = torch.tensor(self.robot.spheres[name], dtype=torch.float, device=self.device).expand(len(ids), -1, 4).clone()
+      least, radius = s[..., 3] + always, s[..., 3] + max(self.margin, always)
+      if links is not None and self.margin > always:
+        centers = links[:, k, None, :3] + quat_apply(links[:, k, None, 3:].expand(-1, s.shape[1], 4), s[..., :3])
+        room = self.world_distance(centers, ids) - CONTACT_CLEARANCE_M
+        radius = torch.maximum(least, torch.minimum(radius, room))
+      s[..., 3] = radius
+      out[name] = s
     return out
 
   # Queries.
@@ -255,7 +272,8 @@ class MotionPlanner(ABC):
       ok &= (a.abs() <= self.cfg.max_acceleration * force * 1.05).flatten(1).all(1)
     rows = torch.arange(n, device=self.device)
     # A single posture is no start to move away from: nothing gives way there.
-    special = self.gripper_spheres(rows, positions[:, 0] if t > 1 else None)
+    start = positions[:, 0] if t > 1 else None
+    special, arm = self.gripper_spheres(rows, start), self.arm_spheres(rows, start)
     ignore = self.robot.self_collision_ignore
     last = self.robot.link_names[-1]
     for k in range(t):
@@ -265,6 +283,8 @@ class MotionPlanner(ABC):
       for name in (*self.robot.link_names, *special):
         if name in special:
           frame, s = (tcp if name == "held" else links[:, -1]), special[name]
+        elif name in arm:
+          frame, s = links[:, self.robot.link_names.index(name)], arm[name]
         elif name in self.robot.spheres:
           frame = links[:, self.robot.link_names.index(name)]
           s = torch.tensor(self.robot.spheres[name], dtype=torch.float, device=self.device).expand(n, -1, 4)
@@ -283,7 +303,9 @@ class MotionPlanner(ABC):
           if b_name in ignore.get(a_name, ()) or a_name in ignore.get(b_name, ()):
             continue
           a, b = spheres[a_name], spheres[b_name]
-          gap = torch.cdist(a[..., :3], b[..., :3]) - a[..., 3, None] - b[..., None, :, 3]
+          # The margin is a distance from the scene, not of the arm from itself.
+          both = self.margin * ((a_name != self.robot.link_names[0]) + (b_name != self.robot.link_names[0]))
+          gap = torch.cdist(a[..., :3], b[..., :3]) - a[..., 3, None] - b[..., None, :, 3] + both
           ok &= (gap > 0).flatten(1).all(1)
     return ok
 

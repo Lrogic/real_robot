@@ -1,13 +1,12 @@
 #!/bin/bash
-# Why does the arm touch things while it carries the object? Carries the tape through the same
-# situations four times: A as now, B with 5 mm clearance for the fingers, C with that and cuRobo's own
-# spheres for the arm, D as B at half the speed. Uses the good grasps of the discovery in results/check_tape (check_planning.sh).
+# Does the arm touch things while it carries the object? Carries the tape through the same situations
+# with the default settings, at full speed and with a 5 mm margin. Uses the good grasps of the discovery in results/check_tape (check_planning.sh).
 #
 #   conda activate wxai_planning
 #   sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/check_transport.sh
 #
 # Send back this log. results/check_transport has report.txt, and per variant hits.png and videos of
-# the collisions; results/test_collisions has those of the two physics tests that failed.
+# the collisions; results/test_collisions has those of the physics tests.
 
 #SBATCH --job-name=check_transport
 #SBATCH --account=st-sdutta10-1-gpu
@@ -62,7 +61,7 @@ else
     echo "no results/check_tape/ranked_grasps.json: only the fixed grasp of the tests is used"
 fi
 OUT=results/check_transport
-for variant in now fingers fingers_arm fingers_slow; do
+for variant in default full_speed small_margin; do
     step $variant python -u scripts/check_transport.py --output $OUT --variant $variant "${GRASPS[@]}"
 done
 step report python scripts/check_transport.py --output $OUT --report

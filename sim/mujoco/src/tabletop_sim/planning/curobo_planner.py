@@ -81,9 +81,13 @@ class CuroboPlanner(MotionPlanner):
     self._to_curobo = [self.robot.joint_names.index(n) for n in names]
     self._from_curobo = [names.index(n) for n in self.robot.joint_names]
     self._names = names
-    self._sphere_ids = {
-      n: self._params.get_sphere_index_from_link_name(n) for n in (*FINGER_LINKS, HELD_LINK)
-    }
+    arm = [n for n in self.robot.link_names[1:] if n in self.robot.spheres]
+    self._sphere_ids = {n: self._params.get_sphere_index_from_link_name(n) for n in (*arm, *FINGER_LINKS, HELD_LINK)}
+    # One tensor in all solvers, or one each; either way read again at every check.
+    solvers = (self._planner, self._planner.ik_solver, self._planner.trajopt_solver, self._planner.graph_planner)
+    paddings = {p.data_ptr(): p for s in solvers for p in [s.kinematics.config.self_collision_config.sphere_padding]}
+    self._paddings = [(p, p.clone()) for p in paddings.values()]
+    """What cuRobo adds to each sphere against the arm itself: (in use, without a margin)."""
     self._meshes: dict[tuple[str, int, float], np.ndarray] = {}
     self.seconds = {"world": 0.0, "ik": 0.0, "plan": 0.0}
     """Time spent, for the throughput report."""
@@ -142,6 +146,14 @@ class CuroboPlanner(MotionPlanner):
     lanes = torch.arange(len(ids), device=self.device)[:, None]
     for name in FINGER_LINKS:
       self._params.link_spheres[lanes, self._sphere_ids[name]] = spheres[name]
+    always = self.cfg.collision_margin_m
+    for name, s in self.arm_spheres(ids, start, always).items():
+      self._params.link_spheres[lanes, self._sphere_ids[name], 3] = s[..., 3]
+    # The margin is a distance from the scene: take it out again where the arm is checked against itself.
+    for used, plain in self._paddings:
+      used.copy_(plain)
+      for name, k in self._sphere_ids.items():
+        used[k] -= self.margin if name in (*FINGER_LINKS, HELD_LINK) else max(self.margin - always, 0.0)
     held = spheres.get("held")
     if held is None:
       self._params.link_spheres[:, self._sphere_ids[HELD_LINK], 3] = -100.0

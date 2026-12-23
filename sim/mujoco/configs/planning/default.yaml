@@ -5,19 +5,19 @@
 planner:
   backend: curobo_v2
 
-  # Extra clearance (m) of the arm and gripper body. The fingers get none.
+  # Clearance (m) of the arm links and the gripper body from the scene, in every motion. The fingers
+  # get none here: a grasp needs them close to the object and the table.
   collision_margin_m: 0.005
 
-  # Extra clearance (m) of the held object on the way to the transport goal, and at it. None during
-  # the lift and the shaking. It also covers what the spheres below leave out of the object.
-  held_object_margin_m: 0.010
+  # Extra clearance (m) of the arm, the fingers and the held object on the way to the transport goal,
+  # and at it: the arm runs up to 2 cm beside its plan. None during the lift and the shaking. The goal
+  # must be clear of the scene by more than this.
+  carrying_margin_m: 0.020
 
-  # Extra clearance (m) of the fingers on the way to the transport goal, and at it.
-  finger_margin_m: 0.0
-
-  # Shares of the joint velocity limits (embodiment) and of max_acceleration (rad/s^2).
-  velocity_scale: 0.5
-  acceleration_scale: 0.5
+  # Shares of the joint velocity limits (embodiment) and of max_acceleration (rad/s^2). Twice as fast
+  # (0.5 and 0.5) the arm ran up to 4 cm beside its plan and hit the scene in 10% of the transports.
+  velocity_scale: 0.25
+  acceleration_scale: 0.125
   max_acceleration: 15.0
   max_jerk: 500.0
 

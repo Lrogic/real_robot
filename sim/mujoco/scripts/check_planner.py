@@ -232,7 +232,7 @@ def main() -> None:
   world = nominal_world(m, 0.01)
   planner.update_world(world)
   lifted = start[:m].clone()
-  planner.attach_object(held, cfg.held_object_margin_m)
+  planner.attach_object(held, cfg.carrying_margin_m)
   goals_k = symmetric_goals(target, compose(robot.tcp_pose(lifted), held)[:, 3:], obj.symmetry, cfg.symmetry_attempts)
   t0 = time.perf_counter()
   plan, chosen = plan_transport(planner, lifted, goals_k, torch.ones(m, dtype=torch.bool, device=dev))

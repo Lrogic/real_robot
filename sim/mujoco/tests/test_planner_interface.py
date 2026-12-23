@@ -148,7 +148,7 @@ def test_the_carried_objects_margin_keeps_it_clear(planner):
   # A start that is closer than the margin stays allowed.
   assert planner.plan_to_object_pose(planner.ready[None], compose(planner.robot.tcp_pose(start), held)).success.all()
   planner.detach_object()
-  assert planner.held_margin == 0
+  assert planner.margin == 0
 
 
 def test_a_lift_can_start_with_the_object_on_the_table(planner):
@@ -209,15 +209,46 @@ def test_a_single_posture_with_a_finger_in_the_table_is_not_free(planner):
   assert deep.any() and not planner.validate_trajectory(q[:, None])[deep].any()
 
 
-def test_fingers_keep_their_clearance_only_while_carrying(planner):
+def test_arm_and_fingers_keep_their_clearance_only_while_carrying(planner):
   planner.update_world(world(planner, 1, 0.01))
   ids = torch.zeros(1, dtype=torch.long, device=planner.device)
-  radii = lambda: planner.gripper_spheres(ids, None)["finger_left"][0, :, 3].clone()  # noqa: E731
+  last = planner.robot.link_names[-1]
+
+  def radii(start=None):
+    spheres = {**planner.gripper_spheres(ids, start), **planner.arm_spheres(ids, start)}
+    return torch.cat([spheres[n][0, :, 3] for n in (FINGER_LINKS[0], last)])
+
   plain = radii()
-  planner.attach_object(fixed(planner, [0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1), 0.01, 0.005)
-  assert torch.allclose(radii(), plain + 0.005)
+  planner.attach_object(fixed(planner, [0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1), 0.02)
+  assert torch.allclose(radii(), plain + 0.02)
+  assert torch.allclose(planner.arm_spheres(ids, None, 0.005)[last], planner.arm_spheres(ids, None)[last])
+  # With the box against the gripper at the start the arm's margin gives way, down to ``always``.
+  tcp = planner.robot.tcp_pose(planner.ready[None])
+  planner.world.object_poses["box_ruler"][0, :3] = tcp[0, :3]
+  near, bare = planner.arm_spheres(ids, planner.ready[None], 0.005)[last], planner.robot.spheres[last][:, 3]
+  extra = near[0, :, 3].cpu() - torch.tensor(bare, dtype=torch.float)
+  assert (extra >= 0.005 - 1e-6).all() and (extra <= 0.02 + 1e-6).all() and (extra < 0.019).any()
   planner.detach_object()
   assert torch.equal(radii(), plain)
+
+
+def test_the_margin_does_not_make_the_arm_hit_itself(planner):
+  """Far from everything, the same postures are free with a margin as without."""
+  g = torch.Generator().manual_seed(4)
+  lo, hi = planner.limits.T
+  n = 64
+  q = lo + (hi - lo) * torch.rand(n, 6, generator=g).to(planner.device)
+  far = world(planner, n, 0.01)
+  far.object_poses = {k: v + torch.tensor([0, 0, -5.0, 0, 0, 0, 0], device=planner.device) for k, v in far.object_poses.items()}
+  planner.update_world(far)
+  held = fixed(planner, [0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], n)
+  planner.attach_object(held)
+  plain, goal = planner.validate_trajectory(q[:, None]), planner.robot.tcp_pose(q)
+  solved = planner.solve_ik(goal, q).success
+  planner.attach_object(held, 0.05)
+  assert torch.equal(planner.validate_trajectory(q[:, None]), plain) and plain.any()
+  assert planner.solve_ik(goal, q).success.sum() >= solved.sum() - 2
+  planner.detach_object()
 
 
 def test_transport_takes_the_first_destination_it_can_reach(planner):

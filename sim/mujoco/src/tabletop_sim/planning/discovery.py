@@ -225,7 +225,7 @@ class Discovery:
       world = self._nominal_world(c.openings)
       planner.update_world(world)
       grasp = invert(c.grasps)
-      planner.attach_object(grasp, cfg.planner.held_object_margin_m)
+      planner.attach_object(grasp, cfg.planner.carrying_margin_m)
       now = world.object_poses[self.scene.manipulated_object][:, 3:]
       goals = symmetric_goals(goal, now, self.scene.manipulated.symmetry, cfg.planner.symmetry_attempts)
       can = torch.zeros(len(c), dtype=torch.bool, device=self.device)

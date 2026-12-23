@@ -197,10 +197,10 @@ scene or physics ranges.
 - **`planner.py`** is the interface (`update_world`, `solve_ik`, `plan_to_tcp_pose`, `attach_object`,
   `plan_to_object_pose`, `detach_object`, `validate_trajectory`), **`curobo_planner.py`** the solver.
   Every problem has its own world, so `batch_size` (8) different scenes are solved together. The arm and the
-  gripper's body keep a 5 mm margin, the fingers none, or no grasp could be planned. The carried object
-  keeps `held_object_margin_m` (10 mm) in the transport, none in the lift and the shaking. `finger_margin_m` (0) does the
-  same for the fingers.
-  Spheres already in contact at the start of a motion (an object standing on the table) shrink until
+  gripper's body keep a 5 mm margin, the fingers none, or no grasp could be planned. In the transport the arm, the
+  fingers and the carried object all keep `carrying_margin_m` (2 cm) from the scene (not from each other); in the lift and
+  the shaking the object keeps none.
+  Spheres closer than that, or in contact, at the start of a motion (an object standing on the table) shrink until
   they are clear.
 - **`executor.py`** writes joint position targets every physics step (`command_hz` for a slower rate),
   where the policies' IK writes them: gains, friction, encoder bias, command delay and the timed
@@ -215,20 +215,22 @@ Nothing attaches the object to the gripper in MuJoCo.
 
 ## Known limits
 
-- **Some transports planned by cuRobo touch the scene, and the cause is open.** On Sockeye (2026-12-22, `check_planning.sh`)
-  the small discovery found 5 robust grasps of 2000 candidates, but the two physics tests failed: in the start generation 13 of
-  36 transports ended in `robot_collision`. `sbatch/check_transport.sh` carries the tape through the same situations as now, with
-  5 mm for the fingers, with that and cuRobo's arm spheres, and with 5 mm at half the speed, and reports every contact. Not run yet.
-- **Contact on the way to the transport goal.** In a small run with the stand-in planner, the tape touching the box or
-  ruler (`transport: object_collision`) was the most common failure of the grasps that worked. The one looked at passed
-  within 1 mm of the ruler's tip. That was before `held_object_margin_m` and with 96 spheres; no run has been made
-  since with that planner.
-- **The arm does not stay on its planned path.** In three transports with the stand-in planner (2026-12-22, `velocity_scale` 0.5)
-  joints 0 to 2 lagged their targets by up to 0.1 rad, the others less, so the TCP ran 7, 15 and 18 mm beside the path while it
-  moved, and was back on it at the end. That is more than any margin here. `check_transport.py` prints it for cuRobo's plans.
-- **A transport goal must be clear of the scene by `held_object_margin_m`**, or no plan exists. The tape's is 27 mm
-  clear; about 3% of its perturbed goals (`transport_goal_noise`) are not clear enough, so start generation uses
-  another draw for those.
+- **The arm runs beside its planned path while it moves**, because its joints lag behind their targets by different amounts.
+  Measured with cuRobo on Sockeye (2026-12-22, `check_transport.py`, 9 grasps of the tape from 12 random starts each):
+
+  | | 0.5 of the speed limits | 0.25 |
+  |---|---|---|
+  | furthest beside the path, median and worst | 19 mm, 37 mm | 10 mm, 20 mm |
+  | transports that arrived | 73 of 83 | 80 of 81 |
+  | transports that hit something | 8 | 0 |
+
+  Every plan that ended in a hit was clear there, by 8 to 17 mm. Extra clearance for the fingers (which never touched) or
+  cuRobo's spheres for the arm changed nothing. So `velocity_scale` is 0.25, and `carrying_margin_m` 2 cm covers the worst
+  case. The two together have not been run on Sockeye yet. Commanding the joints ahead of the path by their expected lag
+  did not clearly help in three transports.
+- **A transport goal must be clear of the scene by more than `carrying_margin_m`**, or no plan exists. The tape's is 27 mm
+  clear; about 28% of its perturbed goals (`transport_goal_noise`) are not clear enough, so start generation uses
+  another draw for those. If that costs too many, move the goal further out.
 - **Most grasps of the tape do not hold it.** 19 of 26 in the small run failed before the transport. The three that
   worked slip 3 to 9 mm and 5 to 9 deg, near the limits of 10 mm and 10 deg.
 - **Zero actions let a held roll sink** at about 6 mm/s in the release env: the relative IK action

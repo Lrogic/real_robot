@@ -34,6 +34,7 @@ def test_default_file_lists_every_option_at_its_default():
     (lambda d: d["planner"].update(backend="ompl"), "backend"),
     (lambda d: d["planner"].update(arm_spheres="mesh"), "arm_spheres"),
     (lambda d: d["planner"].update(velocity_scale=1.5), "velocity_scale"),
+    (lambda d: d["planner"].update(carrying_margin_m=-0.01), "carrying_margin_m"),
     (lambda d: d["planner"].update(max_attempts="many"), "max_attempts"),
     (lambda d: d["grasp_sampling"].update(elevation_range_deg=[90, 0]), "elevation_range_deg"),
     (lambda d: d["grasp_sampling"].update(gripper_openings_m=[]), "gripper_openings_m"),

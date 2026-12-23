@@ -1,19 +1,17 @@
 """Why do planned transports touch the scene? Carries the object to the transport goal many times and
 says for every collision what touched what, how hard, how deep, and whether the plan already touched.
 
-  python scripts/check_transport.py --output results/check_transport --variant now
-  python scripts/check_transport.py --output results/check_transport --variant fingers
-  python scripts/check_transport.py --output results/check_transport --variant fingers_arm
-  python scripts/check_transport.py --output results/check_transport --variant fingers_slow
+  python scripts/check_transport.py --output results/check_transport --variant default --grasps results/check_tape
+  python scripts/check_transport.py --output results/check_transport --variant full_speed --grasps results/check_tape
   python scripts/check_transport.py --output results/check_transport --report
 
-Variants: ``now`` (no clearance for the fingers), ``fingers`` (5 mm for them), ``fingers_arm`` (also
-cuRobo's own spheres for the arm) and ``fingers_slow`` (as ``fingers``, at half the speed: does the arm
-hit less when it lags its path less?). Every variant runs the same grasps, object placements and physics:
-the grasps that worked in the discovery run --grasps, and the fixed grasp of the tests, --trials
-random starts each. Distances are measured between MuJoCo's collision shapes (planning/contacts.py),
-not the planner's spheres. Writes <variant>.json, and to <variant>/ a picture of each collision
-(hits.png) and videos of up to --videos of them. Needs an NVIDIA GPU and cuRobo.
+Variants: ``default`` (configs/planning/default.yaml) and settings to compare it with: ``full_speed``
+(twice as fast) and ``small_margin`` (5 mm instead of 20 while carrying). Every variant runs the same
+grasps, object placements and physics: the grasps that worked in the discovery run --grasps, and the
+fixed grasp of the tests, --trials random starts each. Distances are measured between MuJoCo's
+collision shapes (planning/contacts.py), not the planner's spheres. Writes <variant>.json, and to
+<variant>/ a picture of each collision (hits.png) and videos of up to --videos of them. Needs an
+NVIDIA GPU and cuRobo.
 """
 
 from __future__ import annotations
@@ -40,16 +38,11 @@ from tabletop_sim.scene.release_config import load_release_task_config
 from tabletop_sim.tasks.grasp.env_cfg import CONFIGS_DIR
 
 VARIANTS = {
-  "now": {"planner.finger_margin_m": 0.0, "planner.arm_spheres": "rule"},
-  "fingers": {"planner.finger_margin_m": 0.005, "planner.arm_spheres": "rule"},
-  "fingers_arm": {"planner.finger_margin_m": 0.005, "planner.arm_spheres": "curobo"},
-  # The same motion at half the speed has a quarter of the acceleration and takes twice as long.
-  "fingers_slow": {
-    "planner.finger_margin_m": 0.005, "planner.arm_spheres": "rule",
-    "planner.velocity_scale": 0.25, "planner.acceleration_scale": 0.125, "planner.max_motion_s": 20.0,
-  },
-}  # fmt: skip
-TITLES = {"now": "A as now", "fingers": "B finger clearance", "fingers_arm": "C and cuRobo's arm spheres", "fingers_slow": "D as B, half speed"}
+  "default": {},
+  "full_speed": {"planner.velocity_scale": 0.5, "planner.acceleration_scale": 0.5},
+  "small_margin": {"planner.carrying_margin_m": 0.005},
+}
+TITLES = {"default": "default", "full_speed": "full speed", "small_margin": "5 mm margin"}
 FIXED = ("fixed", [-0.0254, -0.01857, 0.01896, 0.80018, 0.16494, 0.33631, -0.4684], 0.046)
 """The grasp of tests/test_planning_sim.py (tape)."""
 
@@ -119,7 +112,7 @@ def run(args: argparse.Namespace, make=make_planner) -> dict:
   plan_to_object = planner.plan_to_object_pose
 
   def watched(joints, *rest, **kwargs):
-    if planner.held_margin > 0:
+    if planner.margin > 0:
       cuts.update(sphere_cuts(planner, joints))
     return plan_to_object(joints, *rest, **kwargs)
 
@@ -182,7 +175,7 @@ def report(folder: Path) -> str:
   row("failed: the robot touched", lambda r: share(sum(t["reason"] == ROBOT_HIT for t in sent(r)), len(sent(r))))
   row("failed: the object touched", lambda r: share(sum(t["reason"] == OBJECT_HIT for t in sent(r)), len(sent(r))))
   row("failed: anything else", lambda r: share(sum(not t["success"] and t["reason"] not in (ROBOT_HIT, OBJECT_HIT) for t in sent(r)), len(sent(r))))
-  row("plans that touch by the real shapes", lambda r: share(sum(t["plan_closest"]["mm"] <= 0 for t in sent(r)), len(sent(r))))
+  row("plans that touch by the real shapes", lambda r: share(sum(t["plan_closest"]["mm"] < 0 for t in sent(r)), len(sent(r))))
   row("median closest distance of the plans (mm)", lambda r: f"{np.median([t['plan_closest']['mm'] for t in sent(r)]):.1f}" if sent(r) else "-")
   row("contacts where the plan already touched", lambda r: share(sum(t["hit"]["planned_touch"] for t in sent(r) if "hit" in t), sum("hit" in t for t in sent(r))))
   row("furthest off the plan, median and worst (mm)", lambda r: "{:.1f}, {:.1f}".format(*np.percentile([t["off_path_mm"] for t in sent(r)], [50, 100])) if sent(r) else "-")
