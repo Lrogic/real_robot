@@ -110,7 +110,7 @@ with a handle, a front or an opening on one side.
 | IK | A collision-free arm posture within the policies' soft joint limits. Optional: one at the transport goal too (`preliminary_transport_ik`). | cuRobo |
 | plan | Ready pose → open gripper at the grasp. No pre-grasp point, approach direction or straight line. The object stays an obstacle. | cuRobo |
 | nominal | Close, lift to the grasp task's goal, hold, transport, all physical. | MuJoCo + cuRobo |
-| shortlist | Of more than 50 that worked, the half that slipped less, thinned to 50 that differ. | `discovery.py` |
+| shortlist | Of more than 100 that worked, the 100 with the lowest score: 2 × how far the object moved while the fingers closed + how far it slipped in the grip afterwards (1 deg counts as 1 mm). Near copies of a better grasp (5 mm, 5 deg, same gap) are skipped. | `discovery.py` |
 | combined | 20 trials each with the grasp task's pose noise (the planner aims at the perceived object), the scene's placement ranges, the physics ranges and the size variants. | MuJoCo + cuRobo |
 | final | The best 10 again on 100 combined trials of their own. | |
 | disturbance | The same 10: 10 trials of shaking after the lift, then transport, everything else nominal. | |
@@ -120,8 +120,8 @@ filters. They are off: the combined trials have both, and every trial costs thre
 
 - A trial succeeds if the object was grasped, lifted, held and transported. Failed plans and grasps
   count as failures. Every candidate gets the same trials.
-- The winner has the highest success rate in the final. Among those within one standard error of it, the one that pushed the
-  object least while closing wins (the reward's target is the pose before that). Shaking only rules out near ties that hold
+- The winner has the highest success rate in the final. Among those within one standard error of it, the one that moved the
+  object least while closing (mm + deg) wins (the reward's target is the pose before that). Shaking only rules out near ties that hold
   clearly worse: 3 failures in 10 more than the best of them. The task has none, and the transport moves the object already.
   If no candidate ever succeeds, the run says so, writes no `best_grasp.yaml` and exits with an error.
 - A disturbance the arm cannot perform (joint limits, speed, acceleration, collision) is drawn again

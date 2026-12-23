@@ -41,6 +41,7 @@ def test_default_file_lists_every_option_at_its_default():
     (lambda d: d["grasp_sampling"].update(rolls_deg=[0, 400]), "rolls_deg"),
     (lambda d: d["grasp_sampling"].update(gripper_openings_m=[]), "gripper_openings_m"),
     (lambda d: d["robustness"].update(min_progress_rate=90), "min_progress_rate"),
+    (lambda d: d["robustness"].update(closing_weight=-1), "closing_weight"),
     (lambda d: d["release_start_generation"].update(num_rows=0), "num_rows"),
   ],
 )

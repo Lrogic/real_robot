@@ -230,8 +230,10 @@ class RobustnessConfig:
   """Pose noise, placement, physics and sizes together, for every candidate on the shortlist."""
   difficulty: float = 1.0
   """Curriculum difficulty of the pose noise and the physics ranges."""
-  max_candidates: int = 50
-  """The shortlist: of more nominal successes, the half that slipped less, thinned to different grasps."""
+  max_candidates: int = 100
+  """The shortlist: of more nominal successes, those that moved the object least, without near copies."""
+  closing_weight: float = 2.0
+  """How much moving the object while the fingers close counts there, against slipping in the grip later."""
   min_progress_rate: float = 0.5
   """Success rate in the perception and workspace trials below which a candidate is dropped."""
   finalists: int = 10
@@ -244,6 +246,8 @@ class RobustnessConfig:
     _positive(where, self, "combined_trials", "max_candidates", "finalists")
     _positive(where, self, "perception_trials", "workspace_trials", "finalist_trials", zero=True)
     _fraction(where, self, "difficulty", "min_progress_rate")
+    if self.closing_weight < 0:
+      raise ConfigError(f"{where}.closing_weight must not be negative, got {self.closing_weight}")
 
 
 @dataclass(frozen=True)

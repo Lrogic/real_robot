@@ -143,7 +143,7 @@ def top(run: Run, count: int = 9) -> None:
   texts = []
   for e in entries:
     m = e["metrics"]
-    rates = [f"{k.removesuffix('_success_rate')} {v:.0%}" for k, v in m.items() if k.endswith("_success_rate")]
+    rates = [f"{k.removesuffix('_success_rate')} {'not possible' if v is None else f'{v:.0%}'}" for k, v in m.items() if k.endswith("_success_rate")]
     texts.append(f"{e['candidate_id']}\n" + "\n".join(rates))
   at_grasp(run, [ids.index(e["candidate_id"]) for e in entries], texts, "top_grasps.png")
 

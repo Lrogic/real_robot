@@ -106,8 +106,10 @@ grasp_evaluation:
   max_relative_rotation_deg: 10
 
 robustness:
-  # The shortlist: of more nominal successes, the half that slipped less, thinned to grasps that differ.
-  max_candidates: 50
+  # The shortlist: of more nominal successes, the ones with the lowest score, without near copies. Score:
+  # closing_weight * movement while the fingers close + slip in the grip after that (1 deg counts as 1 mm).
+  max_candidates: 100
+  closing_weight: 2.0
 
   # Round 1, every candidate on the shortlist: pose noise, object placement, physics and sizes together.
   combined_trials: 20

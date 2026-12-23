@@ -37,7 +37,7 @@ def test_every_failure_counts_and_infeasible_shakes_do_not():
 
 def _data(rates, pushes, n=100):
   outcome = np.stack([(np.arange(n) < r * n).astype(int) for r in rates])
-  return {"outcome": outcome, "grasp_shift_m": np.repeat(np.array(pushes)[:, None], n, 1)}
+  return {"outcome": outcome, "grasp_shift_m": np.repeat(np.array(pushes)[:, None], n, 1), "grasp_shift_rad": np.zeros((len(rates), n))}
 
 
 def test_best_grasp_is_the_highest_rate_and_the_push_breaks_near_ties():
@@ -47,6 +47,9 @@ def test_best_grasp_is_the_highest_rate_and_the_push_breaks_near_ties():
   assert choose(rows, _data([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])) is None
   # A perfect score of 100 trials is not certain either.
   assert choose(rows, _data([1.0, 0.99, 0.9], [0.005, 0.001, 0.0])) == 8
+  twisted = _data([0.90, 0.89, 0.6], [0.001, 0.005, 0.0])
+  twisted["grasp_shift_rad"][0] = np.radians(40)  # A twist counts too.
+  assert choose(rows, twisted) == 8
 
 
 def test_shaking_only_rules_out_near_ties_that_hold_clearly_worse():
@@ -224,29 +227,54 @@ def test_saved_configs_load_and_equal_the_originals(tmp_path):
   assert release == load_release_task_config(FILES["release_task"])
 
 
-def test_spread_keeps_distinct_grasps(tmp_path):
-  search = _search(tmp_path, RATES)
-  # Fifty near copies and two others.
-  p = torch.zeros(52, 7)
+def _nominal(n, push=0.0, twist=0.0, slip=0.0, turn=0.0):
+  values = {"grasp_shift_m": push, "grasp_shift_rad": np.radians(twist), "slip_m": slip, "slip_rad": np.radians(turn)}
+  return {k: np.broadcast_to(v, n).astype(float).copy() for k, v in values.items()}
+
+
+def test_the_shortlist_prefers_grasps_that_move_the_object_least(tmp_path):
+  search = _search(tmp_path, RATES, **{"robustness.max_candidates": 2})
+  p = torch.zeros(5, 7)
+  p[:, 0], p[:, 3] = torch.linspace(0, 0.2, 5), 1.0
+  c, good = Candidates(torch.arange(5), p, torch.full((5,), 0.046)), np.arange(5)
+  # Scores 2 * (mm + deg while closing) + (mm + deg in the grip): 8, 80, 9, 20, 10.
+  nominal = _nominal(5, push=[0.004, 0, 0, 0.01, 0.005], twist=[0, 40, 0, 0, 0], slip=[0, 0, 0.005, 0, 0], turn=[0, 0, 4, 0, 0])
+  assert search.shortlist(c, good, nominal).tolist() == [0, 2]
+  assert search.shortlist(c, good[1:], nominal).tolist() == [2, 4]
+  assert search.shortlist(c, good[:2], nominal).tolist() == [0, 1]  # Few enough: all.
+
+
+def test_the_shortlist_skips_near_copies_of_a_better_grasp(tmp_path):
+  search = _search(tmp_path, RATES, **{"robustness.max_candidates": 3})
+  # Two near copies, the same pose with another opening, one turned by 10 deg, one 6 mm away.
+  p = torch.zeros(5, 7)
   p[:, 3] = 1.0
-  p[:50, 0] = torch.linspace(0, 1e-3, 50)
-  p[50, 0], p[51, 1] = 0.05, 0.05
-  c = Candidates(torch.arange(52), p, torch.full((52,), 0.046))
-  kept = search.spread(c, np.arange(52), np.zeros(52), 4)
-  assert {50, 51} <= set(kept.tolist()) and len(kept) == 4
+  p[1, 0], p[4, 0] = 0.002, 0.006
+  p[3, 3], p[3, 4] = math.cos(math.radians(5)), math.sin(math.radians(5))
+  c = Candidates(torch.arange(5), p, torch.tensor([0.046, 0.046, 0.08, 0.046, 0.046]))
+  nominal = _nominal(5, push=[0.001, 0.002, 0.003, 0.004, 0.005])
+  assert search.shortlist(c, np.arange(5), nominal).tolist() == [0, 2, 3]
 
 
-def test_the_shortlist_prefers_grasps_that_slipped_less(tmp_path):
-  search = _search(tmp_path, RATES, **{"robustness.max_candidates": 4})
-  p = torch.zeros(20, 7)
-  p[:, 0], p[:, 3] = torch.linspace(0, 0.2, 20), 1.0
-  c = Candidates(torch.arange(20), p, torch.full((20,), 0.046))
-  nominal = {"slip_m": np.linspace(0.009, 0.0, 20), "slip_rad": np.zeros(20)}
-  nominal["slip_rad"][19] = np.radians(9.9)  # Turned in the grip instead.
-  good = np.arange(1, 20)
-  kept = search.shortlist(c, good, nominal)
-  assert len(kept) == 4 and kept.min() >= 9 and 19 not in kept
-  assert search.shortlist(c, good[:4], nominal).tolist() == [1, 2, 3, 4]
+def test_shakes_that_were_not_possible_are_no_score(tmp_path):
+  search = _search(tmp_path, RATES)
+  real = search._test
+
+  def test(name, c, rows, count):
+    out = real(name, c, rows, count)
+    if name == DISTURBANCE:
+      out["outcome"][0] = 2
+    return out
+
+  search._test = test
+  search.run()
+  best, second = json.loads((tmp_path / "ranked_grasps.json").read_text(encoding="utf-8"))[:2]
+  assert best["candidate_id"] == 30  # Not ruled out.
+  assert best["metrics"]["disturbance_success_rate"] is None
+  assert best["metrics"][DISTURBANCE] == {"passed": 0, "failed": 0, "not_possible": 10}
+  assert second["metrics"][DISTURBANCE] == {"passed": 4, "failed": 6, "not_possible": 0}
+  report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+  assert "0/0/10" in report and "4/6/0" in report
 
 
 def test_shakes_leave_and_return_smoothly_within_their_ranges():

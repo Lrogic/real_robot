@@ -6,16 +6,16 @@ carries it to where the release policy takes over.
   ik           a collision-free arm configuration exists (and, optionally, one at the transport goal)
   plan         a collision-free motion from the ready pose exists
   nominal      grasp, lift and transport work physically with everything at its nominal pose
-  shortlist    of more than ``max_candidates`` that worked, the half that slipped less, thinned to
-               grasps that differ
+  shortlist    of more than ``max_candidates`` that worked, those that moved the object least, while
+               the fingers closed and in the grip, without near copies
   combined     success rates over a shared trial set: perception noise, object placement, sizes and
                physics together. Optionally, noise alone and placement alone before it, as filters
   final        the best few again, on combined trials of their own
   disturbance  the same few, shaken after the lift with everything nominal
 
 The winner has the highest success rate in the final; of those too close to call, and not
-clearly weaker when shaken, the one that pushed the object least while closing. The rates count every trial, failed grasps and
-plans included. The result is a grasp target for the grasp task's reward
+clearly weaker when shaken, the one that moved the object least while closing. The rates count every
+trial, failed grasps and plans included. The result is a grasp target for the grasp task's reward
 (``grasp_compatibility.target_file``); the rates never enter training.
 
 Every stage is saved under ``<output>/stages`` as it runs, and an interrupted run continues there.
@@ -56,7 +56,9 @@ UNTESTED, FAILED, SUCCEEDED, INVALID = -1, 0, 1, 2
 PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL = "perception", "workspace", "disturbance", "combined", "final"
 TESTS = (PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL)
 WEAKER_SHARE = 0.3
-"""A finalist that lost the object in this share of the shakes more than the best one holds clearly worse."""
+"""A finalist that failed this share of the shakes more than the best one holds clearly worse."""
+COPY_M, COPY_DEG = 0.005, 5.0
+"""Grasps closer than this, with the same opening, are near copies."""
 REPLAYS = 4
 """Failed trials of the winner's final that are simulated again and recorded, for the videos."""
 
@@ -485,30 +487,26 @@ class Discovery:
     return {k: v.reshape(len(rows), count, *v.shape[1:]) for k, v in out.items() if k != "jobs"}
 
   def shortlist(self, c: Candidates, good: np.ndarray, nominal: dict[str, np.ndarray]) -> np.ndarray:
-    """The nominal successes to test: all, or of too many the half that slipped less, spread."""
-    count, ev = self.cfg.robustness.max_candidates, self.cfg.grasp_evaluation
+    """The nominal successes to test: all, or of too many the ones that moved the object least, while
+    the fingers closed (``closing_weight``) and in the grip, without near copies of a better one."""
+    count = self.cfg.robustness.max_candidates
     if len(good) <= count:
       return good
-    # Shares of the slip allowed.
-    slip = np.maximum(nominal["slip_m"] / ev.max_relative_slip_m, np.degrees(nominal["slip_rad"]) / ev.max_relative_rotation_deg)
-    steady = np.sort(good[np.argsort(slip[good], kind="stable")[: max(count, math.ceil(len(good) / 2))]])
-    return self.spread(c, steady, slip[steady], count)
-
-  def spread(self, c: Candidates, rows: np.ndarray, slip: np.ndarray, count: int) -> np.ndarray:
-    """At most ``count`` of ``rows``, spread over the grasps found (farthest first in position and
-    orientation, starting from the one that slipped least), so that a dense cluster of similar
-    grasps does not crowd out the others."""
-    if len(rows) <= count:
-      return rows
-    g = c.grasps[torch.from_numpy(rows)]
-    chosen = [int(np.argmin(slip))]
-    gap = torch.full((len(rows),), torch.inf)
-    while len(chosen) < count:
-      last = g[chosen[-1]].expand(len(g), 7)
-      gap = torch.minimum(gap, (g[:, :3] - last[:, :3]).norm(dim=-1) / 0.02 + rotation_angle(g[:, 3:], last[:, 3:]))
-      gap[chosen] = -1
-      chosen.append(int(gap.argmax()))
-    return rows[np.sort(chosen)]
+    moved = movement(nominal["grasp_shift_m"], nominal["grasp_shift_rad"])
+    score = self.cfg.robustness.closing_weight * moved + movement(nominal["slip_m"], nominal["slip_rad"])
+    chosen: list[int] = []
+    for r in good[np.argsort(score[good], kind="stable")].tolist():
+      if len(chosen) == count:
+        break
+      if chosen:
+        g, others = c.grasps[r].expand(len(chosen), 7), c.grasps[chosen]
+        near = (g[:, :3] - others[:, :3]).norm(dim=-1) < COPY_M
+        near &= rotation_angle(g[:, 3:], others[:, 3:]) < math.radians(COPY_DEG)
+        # The same pose with another opening copes differently with a perception error.
+        if bool((near & torch.isclose(c.openings[r], c.openings[chosen])).any()):
+          continue
+      chosen.append(r)
+    return np.sort(np.array(chosen))
 
   def run(self) -> dict[str, Any]:
     """The whole search. Returns the summary, also written to the output folder."""
@@ -764,8 +762,13 @@ class Discovery:
         continue
       k = int(at[0])
       rate, valid = success_rate(data["outcome"][k : k + 1])
-      metrics[f"{name}_success_rate"] = rounded(rate[0])
+      # No rate without a trial: none of its shakes was possible.
+      metrics[f"{name}_success_rate"] = rounded(rate[0]) if valid[0] else None
       metrics[f"{name}_trials"] = int(valid[0])
+      if name == DISTURBANCE:
+        outcome = data["outcome"][k]
+        kinds = {"passed": SUCCEEDED, "failed": FAILED, "not_possible": INVALID}
+        metrics[name] = {what: int((outcome == v).sum()) for what, v in kinds.items()}
       failures[name] = failure_counts(data["stage"][k], data["reason"][k])
       if name == COMBINED:
         eligible = True  # Only candidates that passed the filters get here.
@@ -814,10 +817,16 @@ def failure_counts(stage: np.ndarray, reason: np.ndarray) -> dict[str, int]:
   return dict(kinds.most_common())
 
 
+def movement(distance_m: np.ndarray, angle_rad: np.ndarray) -> np.ndarray:
+  """How far the object moved, with 1 deg counted as 1 mm."""
+  return 1000 * distance_m + np.degrees(angle_rad)
+
+
 def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | None = None) -> int | None:
   """The candidate with the highest success rate. Among those within one standard error of it, without
   the ones that failed clearly more often when ``shaken`` (outcomes of the same rows; shakes the arm
-  could not perform are no failures), the one that pushed the object least while closing: the target is the TCP pose before, so a push costs the policy reward."""
+  could not perform are no failures), the one that moved the object least while closing: the target is
+  the TCP pose before that, so moving the object costs the policy reward."""
   rate, valid = success_rate(data["outcome"])
   top = int(np.argmax(rate))
   if rate[top] == 0:
@@ -830,8 +839,8 @@ def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | N
     lost = (shaken[close] == FAILED).sum(1)
     close = close[lost - lost.min() < WEAKER_SHARE * shaken.shape[1] - 1e-9]
   won = data["outcome"] == SUCCEEDED
-  push = [float(np.nanmean(data["grasp_shift_m"][k][won[k]])) if won[k].any() else math.inf for k in close]
-  return int(rows[close[int(np.argmin(push))]])
+  moved = movement(data["grasp_shift_m"], data["grasp_shift_rad"])
+  return int(rows[close[int(np.argmin([np.nanmean(moved[k][won[k]]) if won[k].any() else math.inf for k in close]))]])
 
 
 def format_table(rows: dict[str, Any]) -> str:
@@ -855,15 +864,18 @@ def describe_run(summary: dict[str, Any], ranked: list[dict[str, Any]]) -> str:
 
   percent = lambda v: "-" if v is None else f"{100 * v:.0f}%"  # noqa: E731
   length = lambda v: "-" if v is None else f"{1000 * v:.1f}"  # noqa: E731
-  out += ["", "Tested grasps, best first. Slip and shift: means of the successful trials (mm)"]
-  out.append(f"{'id':>7}{'azimuth':>9}{'elevation':>11}{'roll':>6}{'gap mm':>8}{'combined':>10}{'final':>7}{'shaken':>8}{'slip':>7}{'shift':>7}  failures in the last test")
+  out += ["", "Tested grasps, best first. Shaken: trials passed/failed/not possible. Means of the successful trials: slip in"]
+  out.append("the grip (mm), and how far the closing fingers pushed (mm) and turned (deg) the object")
+  out.append(f"{'id':>7}{'azimuth':>9}{'elevation':>11}{'roll':>6}{'gap mm':>8}{'combined':>10}{'final':>7}{'shaken':>9}{'slip':>7}{'push':>7}{'turn':>6}  failures in the last test")
+  shaken = lambda v: "-" if v is None else f"{v['passed']}/{v['failed']}/{v['not_possible']}"  # noqa: E731
+  angle = lambda v: "-" if v is None else f"{v:.0f}"  # noqa: E731
   for e in ranked:
     m, a, g = e["metrics"], e["achieved_grasp"], e["grid"]
     last = e["failures"].get(FINAL, e["failures"].get(COMBINED, {}))
     out.append(
       f"{e['candidate_id']:>7}{g['azimuth_deg']:>9.0f}{g['elevation_deg']:>11.0f}{g['roll_deg']:>6.0f}{1000 * g['opening_m']:>8.0f}"
-      f"{percent(m.get('combined_success_rate')):>10}{percent(m.get('final_success_rate')):>7}{percent(m.get('disturbance_success_rate')):>8}"
-      f"{length(a.get('mean_slip_m')):>7}{length(a.get('mean_shift_m')):>7}  " + ", ".join(f"{k} {v}" for k, v in last.items())
+      f"{percent(m.get('combined_success_rate')):>10}{percent(m.get('final_success_rate')):>7}{shaken(m.get(DISTURBANCE)):>9}"
+      f"{length(a.get('mean_slip_m')):>7}{length(a.get('mean_shift_m')):>7}{angle(a.get('mean_shift_deg')):>6}  " + ", ".join(f"{k} {v}" for k, v in last.items())
     )
 
   out += ["", "Time (s): in all, and in the planner for loading worlds, IK and planning"]
