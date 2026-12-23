@@ -202,7 +202,7 @@ class DisturbanceConfig:
 
   enabled: bool = True
   trials: int = 10
-  """Of each finalist. They only decide between finalists that are too close to call."""
+  """Of each finalist. They only rule out finalists that hold clearly worse than others they are tied with."""
   duration_s: float = 3.0
   settle_s: float = 0.5
   translation_amplitude_m: tuple[float, float] = (0.01, 0.03)

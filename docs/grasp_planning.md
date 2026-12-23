@@ -120,10 +120,10 @@ filters. They are off: the combined trials have both, and every trial costs thre
 
 - A trial succeeds if the object was grasped, lifted, held and transported. Failed plans and grasps
   count as failures. Every candidate gets the same trials.
-- The winner has the highest success rate in the final. Among those within one standard error of it, the one that did best
-  when shaken wins, then the one that pushed the object least while closing (the reward's target is the pose before that).
-  Shaking drops no candidate: the task has none, and the transport moves
-  the object already. If no candidate ever succeeds, the run says so, writes no `best_grasp.yaml` and exits with an error.
+- The winner has the highest success rate in the final. Among those within one standard error of it, the one that pushed the
+  object least while closing wins (the reward's target is the pose before that). Shaking only rules out near ties that hold
+  clearly worse: 3 failures in 10 more than the best of them. The task has none, and the transport moves the object already.
+  If no candidate ever succeeds, the run says so, writes no `best_grasp.yaml` and exits with an error.
 - A disturbance the arm cannot perform (joint limits, speed, acceleration, collision) is drawn again
   up to `max_resamples` times, then the trial is left out: outcome 2 in `trial_results.npz`.
 - The scores never enter the PPO reward. It only gets the target pose.

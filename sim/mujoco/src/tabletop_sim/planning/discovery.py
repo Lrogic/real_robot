@@ -13,8 +13,8 @@ carries it to where the release policy takes over.
   final        the best few again, on combined trials of their own
   disturbance  the same few, shaken after the lift with everything nominal
 
-The winner has the highest success rate in the final; of those too close to call, the one that held
-best when shaken, then the one that pushed the object least while closing. The rates count every trial, failed grasps and
+The winner has the highest success rate in the final; of those too close to call, and not
+clearly weaker when shaken, the one that pushed the object least while closing. The rates count every trial, failed grasps and
 plans included. The result is a grasp target for the grasp task's reward
 (``grasp_compatibility.target_file``); the rates never enter training.
 
@@ -55,6 +55,8 @@ UNTESTED, FAILED, SUCCEEDED, INVALID = -1, 0, 1, 2
 """Outcome codes of ``trial_results.npz``. INVALID: the disturbance had no feasible motion."""
 PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL = "perception", "workspace", "disturbance", "combined", "final"
 TESTS = (PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL)
+WEAKER_SHARE = 0.3
+"""A finalist that lost the object in this share of the shakes more than the best one holds clearly worse."""
 REPLAYS = 4
 """Failed trials of the winner's final that are simulated again and recorded, for the videos."""
 
@@ -813,9 +815,9 @@ def failure_counts(stage: np.ndarray, reason: np.ndarray) -> dict[str, int]:
 
 
 def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | None = None) -> int | None:
-  """The candidate with the highest success rate. Among those within one standard error of it, the
-  one that did best when ``shaken`` (outcomes of the same rows), then the one that pushed the object
-  least while closing: the target is the TCP pose before, so a push costs the policy reward."""
+  """The candidate with the highest success rate. Among those within one standard error of it, without
+  the ones that failed clearly more often when ``shaken`` (outcomes of the same rows; shakes the arm
+  could not perform are no failures), the one that pushed the object least while closing: the target is the TCP pose before, so a push costs the policy reward."""
   rate, valid = success_rate(data["outcome"])
   top = int(np.argmax(rate))
   if rate[top] == 0:
@@ -824,13 +826,12 @@ def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | N
   n = max(int(valid[top]), 1)
   margin = max(math.sqrt(rate[top] * (1 - rate[top]) / n), 1 / n) + 1e-9
   close = np.flatnonzero(rate >= rate[top] - margin)
+  if shaken is not None:
+    lost = (shaken[close] == FAILED).sum(1)
+    close = close[lost - lost.min() < WEAKER_SHARE * shaken.shape[1] - 1e-9]
   won = data["outcome"] == SUCCEEDED
   push = [float(np.nanmean(data["grasp_shift_m"][k][won[k]])) if won[k].any() else math.inf for k in close]
-  held = np.zeros(len(close))
-  if shaken is not None:
-    share, count = success_rate(shaken[close])
-    held = (share * count + 1) / (count + 2)  # The same, for shakes the arm could not perform.
-  return int(rows[close[min(range(len(close)), key=lambda k: (-held[k], push[k]))]])
+  return int(rows[close[int(np.argmin(push))]])
 
 
 def format_table(rows: dict[str, Any]) -> str:

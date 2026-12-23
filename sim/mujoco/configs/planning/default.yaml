@@ -126,7 +126,7 @@ robustness:
   difficulty: 1.0
 
   # Shaking the finalists after the lift: one sinusoid along a random direction and one about a random
-  # axis. It drops none; it decides between finalists that are too close to call.
+  # axis. It only rules out finalists that hold clearly worse than others they are tied with.
   disturbance:
     enabled: true
     trials: 10

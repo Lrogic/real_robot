@@ -49,14 +49,15 @@ def test_best_grasp_is_the_highest_rate_and_the_push_breaks_near_ties():
   assert choose(rows, _data([1.0, 0.99, 0.9], [0.005, 0.001, 0.0])) == 8
 
 
-def test_shaking_decides_only_between_grasps_that_are_too_close_to_call():
-  rows, pushes = np.array([7, 8, 9]), [0.001, 0.005, 0.0]
-  shaken = np.stack([(np.arange(10) < n).astype(int) for n in (7, 10, 10)])
-  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), shaken) == 8
-  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), np.ones((3, 10), dtype=int)) == 7  # Then the push.
-  # One success of one shake that could be performed is no better than nine of ten.
-  shaken = np.array([[1] * 9 + [0], [1] + [2] * 9, [2] * 10])
-  assert choose(rows, _data([0.95, 0.94, 0.80], pushes), shaken) == 7
+def test_shaking_only_rules_out_near_ties_that_hold_clearly_worse():
+  rows, data = np.array([7, 8, 9]), _data([0.95, 0.94, 0.80], [0.001, 0.005, 0.0])
+  shakes = lambda *passed: np.stack([(np.arange(10) < n).astype(int) for n in passed])  # noqa: E731
+  assert choose(rows, data, shakes(7, 10, 10)) == 8  # Three fewer than the best.
+  assert choose(rows, data, shakes(8, 10, 10)) == 7  # Two fewer can be luck: the least push.
+  assert choose(rows, data, shakes(10, 0, 10)) == 7
+  # Compared with the near ties only: 9 is out already. Shakes the arm could not perform do not count.
+  assert choose(rows, data, shakes(6, 5, 10)) == 7
+  assert choose(rows, data, np.array([[1] + [2] * 9, [1] * 10, [1] * 10])) == 7
 
 
 class FakeDiscovery(Discovery):
