@@ -380,7 +380,7 @@ def test_cup_tasks_differ_only_in_the_compatibility_block():
     d = asdict(task)
     c = d.pop("grasp_compatibility")
     assert d == base, name
-    assert c["enabled"] and c["weight"] == 1.0
+    assert c["enabled"] and c["weight"] == 0.5
     assert (c["fine_position_scale"], c["fine_rotation_scale"]) == (30.0, 1.5)
     assert (c["fine_fraction"], c["coarse_position_scale"], c["coarse_rotation_scale"]) == (0.5, 5.0, 0.5)
     assert (c["position_weight"], c["rotation_weight"], c["joint_weight"]) == (0.25, 0.25, 0.5)

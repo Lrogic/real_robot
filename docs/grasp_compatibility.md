@@ -33,7 +33,7 @@ f is `fine_fraction` (0.5 in the cup tasks; the default 1 is the fine terms alon
 scales are `fine_position_scale`, `fine_rotation_scale`, `coarse_position_scale` and
 `coarse_rotation_scale`. The fine terms give the sharp peak at the target but are flat beyond
 about 10 cm and 60°. The coarse terms keep a slope out to about 30 cm and 180°, so the reward
-also guides the approach. In the cup's grasp variants they replace `reach` (`w_reach` 0).
+also guides the approach. In the cup's grasp variants they replace `reach`.
 `reach` pulls the TCP toward the cup's centre, the likely reason the first round's right-rim
 policy settled on a grasp about 4 cm from its target (see "Round 1" below).
 
@@ -56,7 +56,7 @@ which is exactly where the reward peaks.
 
 - The reward is added every step with weight `weight / reward_normalization` (1.0 / 10 in the cup tasks; the config default is 0.5). It is
   not gated on contact, grasp or lift.
-- Every other reward term is unchanged. `reach` is off (`w_reach` 0) in the four grasp
+- Every other reward term is unchanged. `reach` is off in the four grasp
   variants, whose coarse terms replace it, and kept (0.5) in the baseline.
 - With the block absent or `enabled: false`, the reward and metric terms are exactly the
   existing ones (`test_grasp_compatibility.py`). Every grasp task file now writes the block out,
@@ -110,8 +110,8 @@ All five cup tasks start from `grasp_jenga_10hz.yaml` with these changes:
   every target passes both: rim pinches push each finger with 6–10 N, and front grasps with
   42 N.
 
-Each of the four compatibility tasks differs from the baseline only in its enabled block and
-`w_reach` 0 (`test_cup_tasks_differ_only_in_the_compatibility_block_and_reach`).
+Each of the four compatibility tasks differs from the baseline only in its enabled block
+(`test_cup_tasks_differ_only_in_the_compatibility_block`).
 
 ## Targets
 
@@ -199,6 +199,31 @@ is worth more (left rim 49.4 against 44.0), but reaching it means letting go of 
 already pays the grasp, lift and hold rewards, so PPO stayed: a local optimum. The fine terms
 gave no signal beyond about 10 cm, so `reach`, centred on the cup, steered the approach. The
 coarse terms and `w_reach` 0 are the change for round 2.
+
+Round 3 (2026-12-22): the right rim with `weight` 0.5 (the other three keep 1.0). In round 2 the
+near rim hovered at its target without grasping until iteration 100-200, and the right rim was
+still at `grasped_frac` 0 at iteration 280, while a descent check (approach from 6 cm with the
+gripper open, then close and lift) found the left and right rims physically identical. Halving
+the weight makes hovering pay less against the grasp, lift and hold rewards. Trained with seeds
+42 and 1, next to a seed-1 round-2 run at weight 1.0.
+
+Rounds 2 and 3 on the right rim: one of five runs grasped (round 3, seed 42, 4096 envs: 0.96 cm,
+7.7°, `grasped_lifted_frac` 0.91). The other four (round 2 seeds 42 and 1, round 3 seeds 1 and 42 at
+8192 envs) never grasped. The outcome was set by iteration 50: the successes had `grasped_frac`
+above 0.5 there, the failures 0, after which they settled at `grasp_compatibility` 0.77 (about
+2 cm off) with the gripper closed and both fingers outside the right wall, and their entropy
+collapsed. A closed gripper cannot reach a rim target (the wall would be between its closed
+fingertips), and getting there takes opening, rising, crossing the wall and descending, each of
+which lowers the reward on its own. Neither the weight nor 8192 envs changed this.
+
+Round 4 (2026-12-22) tried a gripper gate: the compatibility reward scaled by
+c + (1 - c) * opening (c 0.25) until a grasp registered. The rims then hovered at their targets
+with the gripper open (left rim about 0.6 cm off) but never closed, since closing cost reward
+before it paid; only front and the baseline grasped. The gate was removed (it was in commits
+ccf8ef1 to cf6288a).
+
+Round 5 (2026-12-23): the round-2 reward (coarse + fine, `w_reach` 0) with `weight` 0.5 in all
+four variants.
 
 ## Training and playback
 

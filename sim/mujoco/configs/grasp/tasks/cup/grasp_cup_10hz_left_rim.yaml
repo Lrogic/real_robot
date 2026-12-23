@@ -128,7 +128,7 @@ curriculum:
 # one target: target_position + target_quaternion, or target_file (a grasp discovery result).
 grasp_compatibility:
   enabled: true
-  weight: 1.0
+  weight: 0.5
 
   # Desired TCP pose in the symmetry-adjusted object frame (m; w, x, y, z) at size scale 1.
   target_position: [0.0, 0.0315, 0.016]
