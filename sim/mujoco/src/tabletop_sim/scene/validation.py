@@ -37,12 +37,12 @@ def pose_matrix(pose: Pose) -> np.ndarray:
 
 @functools.lru_cache(maxsize=128)
 def collision_vertices(obj: ObjectConfig, size_scale: float = 1.0) -> np.ndarray:
-  """``(P, 3)`` points whose convex hull contains the object's collision geometry, in the object
-  frame. ``size_scale`` multiplies the configured scale."""
+  """``(P, 3)`` points whose convex hull contains the object's collision geometry (what is drawn, for
+  one that does not collide), in the object frame. ``size_scale`` multiplies the configured scale."""
   model = object_spec(obj).compile()
   points = []
   for g in range(model.ngeom):
-    if not (model.geom_contype[g] or model.geom_conaffinity[g]):
+    if obj.collides and not (model.geom_contype[g] or model.geom_conaffinity[g]):
       continue
     size, kind = model.geom_size[g], model.geom_type[g]
     if kind == mujoco.mjtGeom.mjGEOM_MESH:

@@ -105,7 +105,7 @@ def test_the_solver_does_not_see_the_base_in_its_table(path, tmp_path):
   spheres = torch.tensor(robot.spheres[BASE_LINK], dtype=torch.float)
   base = torch.tensor(scene.robot.base_pose, dtype=torch.float)
   centers = base[:3] + quat_apply(base[3:].expand(len(spheres), 4), spheres[:, :3])
-  for obj in scene.objects:
+  for obj in (o for o in scene.objects if o.collides):
     pose = torch.tensor(obj.nominal_pose, dtype=torch.float)
     local = quat_apply_inverse(pose[3:].expand(len(spheres), 4), centers - pose[:3])
     gap = object_geometry(obj).signed_distance(local[None])[0] - spheres[:, 3] - pad[BASE_LINK]

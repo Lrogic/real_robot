@@ -1,0 +1,103 @@
+# The top of a cup pyramid: a light cup and the two base cups it is stood on, all upside down. The robot
+# base is 8.1 mm above the table top, as on the real arm.
+
+scene_name: wxai_tabletop_cup_pyramid_top_base8mm
+
+# The arm. base_pose is world [x, y, z, qw, qx, qy, qz] (m).
+robot:
+  embodiment: trossen_wxai_base_real_friction_grip
+  action_space: ee_delta_pose_binary_gripper
+  base_pose: [-0.615, 0.0, 0.0081, 1.0, 0.0, 0.0, 0.0]
+
+# Viewer and video camera, world frame (m).
+camera:
+  render_eye: [0.45, 0.5, 0.5]
+  render_target: [-0.2, 0.0, 0.2]
+
+# Floor height, world z (m).
+ground_altitude: -0.92
+
+# The static box the objects stand on.
+support_surface:
+  object: table
+manipulated_object: cup
+
+# Transport and release goals are relative to this object (or object group).
+reference_object: base_cups
+
+# Objects that share one frame and move together. frame_pose: world [x, y, z, qw, qx, qy, qz] (m).
+# The base cups are 70 mm wide and stand 15 mm apart, side by side as seen from the robot. The origin is on
+# the table, halfway between them. Up to a 20 mm gap the top cup stands if let go within 10 mm of the middle;
+# at 30 mm it needs to be within 5 mm.
+object_groups:
+  - name: base_cups
+    members: [base_cup_left, base_cup_right]
+    frame_pose: [-0.25, -0.25, 0.0, 1.0, 0.0, 0.0, 0.0]
+    # Local frame: every orientation is distinct.
+    symmetry: none
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 30.0
+
+# Nominal poses are world [x, y, z, qw, qx, qy, qz] (m). size: full extents (m); mass: kg;
+# density: kg/m^3; friction: [sliding, torsional, rolling]; solref: [time constant s, damping ratio].
+objects:
+  - name: table
+    primitive: box
+    dynamic: false
+    size: [1.2, 1.2, 0.06]
+    color: [0.45, 0.28, 0.15, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.12, 0.0, -0.03, 1.0, 0.0, 0.0, 0.0]
+
+  - name: cup
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/cup/cup.obj
+    collision_asset_path: ../../../../../assets/cup/collision
+    texture_path: ../../../../../assets/cup/cup.png
+    mass: 0.025
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.1, 0.7, 0.72, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.25, 0.0, 0.0461, 0.0, 1.0, 0.0, 0.0]
+    # Local frame: any turn about z looks the same.
+    symmetry: spin_z
+    # Every reset: xy uniform over a disk (m) about the nominal pose, yaw uniform in +-range
+    # about world z (deg).
+    pose_randomization:
+      xy_radius: 0.05
+      yaw_range_deg: 180.0
+
+  # The same cup without its texture, so that they can be told apart.
+  - name: base_cup_left
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/cup/cup.obj
+    collision_asset_path: ../../../../../assets/cup/collision
+    mass: 0.025
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.9, 0.55, 0.2, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.25, -0.2075, 0.0461, 0.0, 1.0, 0.0, 0.0]
+    # Local frame: any turn about z looks the same.
+    symmetry: spin_z
+
+  - name: base_cup_right
+    primitive: mesh
+    dynamic: true
+    asset_path: ../../../../../assets/cup/cup.obj
+    collision_asset_path: ../../../../../assets/cup/collision
+    mass: 0.025
+    friction: [1.0, 0.005, 0.0001]
+    color: [0.9, 0.55, 0.2, 1.0]
+    solref: [0.004, 1.0]
+    initial_poses:
+      - [-0.25, -0.2925, 0.0461, 0.0, 1.0, 0.0, 0.0]
+    # Local frame: any turn about z looks the same.
+    symmetry: spin_z

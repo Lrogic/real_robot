@@ -84,7 +84,7 @@ class StartViewer:
       if body.jntnum[0]:
         self.free_qpos[name] = m.jnt_qposadr[body.jntadr[0]]
       else:
-        self.mocap[name] = int(m.body_mocapid[body.id])
+        self.mocap[name] = int(m.body_mocapid[body.rootid[0]])  # mjlab puts it under a mocap body.
     self.obj = obj
     self.symmetry = self.scene_cfg.manipulated.symmetry
     self.index = min(max(args.row, 0), self.n - 1)

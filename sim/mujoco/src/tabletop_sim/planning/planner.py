@@ -92,7 +92,7 @@ class MotionPlanner(ABC):
     self.emb: EmbodimentCfg = get_embodiment(scene.robot.embodiment)
     self.robot: RobotModel = robot_model(self.emb, cfg.finger_spheres, cfg.arm_spheres)
     self.object_name = scene.manipulated_object
-    self.parts: dict[str, tuple[ConvexPart, ...]] = {o.name: object_parts(o) for o in scene.objects}
+    self.parts: dict[str, tuple[ConvexPart, ...]] = {o.name: object_parts(o) for o in scene.objects if o.collides}
     self.geometry = {n: ObjectGeometry(p, device) for n, p in self.parts.items()}
     self.limits = torch.tensor(self.robot.soft_limits, dtype=torch.float, device=device)
     self.ready = torch.tensor(self.robot.ready, dtype=torch.float, device=device)
@@ -108,7 +108,7 @@ class MotionPlanner(ABC):
   # World.
 
   def update_world(self, world: World) -> None:
-    missing = set(self.parts) ^ set(world.object_poses)
+    missing = {o.name for o in self.scene.objects} ^ set(world.object_poses)
     if missing:
       raise ValueError(f"the world must have a pose for exactly the scene's objects; differs in {sorted(missing)}")
     self.world = world

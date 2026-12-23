@@ -56,7 +56,7 @@ class RealShapes:
     self._object = int(model.jnt_qposadr[model.body(f"{self.held}/{self.held}").jntadr[0]])
     self._tcp = int(model.site(f"robot/{emb.tcp_site}").id)
     support = scene.support_surface.object if scene.support_surface is not None else None
-    reference = scene.reference.members if scene.reference is not None else ()
+    reference = scene.touchable_reference
     self.obstacles = tuple(n for n in (support, *reference) if n is not None)
     self.reference = tuple(reference)
     shapes: dict[str, list[int]] = {}

@@ -192,7 +192,7 @@ class PlanningSim:
         func=_SetPairFriction, mode="reset", params={"source": _start_physics, "object_name": self.object_name}
       )
     support = scene.support_surface.object if scene.support_surface is not None else None
-    self._watched = [n for n in (support, *self.reference_names) if n is not None]
+    self._watched = [n for n in (support, *scene.touchable_reference) if n is not None]
     decimation = task.timing.decimation
     cfg.scene.sensors = (
       *cfg.scene.sensors,
@@ -421,14 +421,15 @@ class PlanningSim:
 
   def robot_contact(self, names: tuple[str, ...] | None = None) -> torch.Tensor:
     """``(N,)`` largest force (N) of the last control step between the moving robot and the support
-    surface or the reference objects."""
-    names = tuple(self._watched) if names is None else names
+    surface or the reference objects. A marker among ``names`` cannot be touched."""
+    names = tuple(n for n in self._watched if names is None or n in names)
     if not names:
       return torch.zeros(self.num_envs, device=self.device)
     return torch.stack([self._peak_force(f"{ROBOT_CONTACT}_{n}") for n in names]).amax(0)
 
   def object_contact(self, names: tuple[str, ...]) -> torch.Tensor:
     """The same for the manipulated object and ``names`` of those."""
+    names = tuple(n for n in self._watched if n in names)
     if not names:
       return torch.zeros(self.num_envs, device=self.device)
     return torch.stack([self._peak_force(f"{OBJECT_CONTACT}_{n}") for n in names]).amax(0)

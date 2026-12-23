@@ -57,7 +57,7 @@ class SceneRenderer:
       a = self.model.jnt_qposadr[body.jntadr[0]]
       self.data.qpos[a : a + 7] = pose
     else:
-      k = int(self.model.body_mocapid[body.id])
+      k = int(self.model.body_mocapid[body.rootid[0]])  # mjlab puts a static object under a mocap body.
       self.data.mocap_pos[k], self.data.mocap_quat[k] = pose[:3], pose[3:]
 
   def set_arm(self, joints, carriage: float) -> None:

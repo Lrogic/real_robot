@@ -65,7 +65,7 @@ place_rot_scale: 2.0
 # closed (0 open, 1 closed), object still.
 w_released: 5.0
 release_pos_tol: 0.02
-# A mug let go on the peg comes to rest up to about 15 deg from the goal.
+# A mug let go on the peg comes to rest up to about 20 deg from the goal, over all sizes.
 release_rot_tol_deg: 20.0
 release_max_closure: 0.5
 
@@ -131,10 +131,9 @@ domain_randomization:
   stiffness_scale_range: [0.8, 1.2]
   damping_scale_range: [0.8, 1.2]
 
-  # Each env keeps one isotropic size factor for the whole run. Off: the tree keeps its
-  # size, and the handle's opening (about 15 mm) is only a little wider than the peg.
+  # Each env keeps one isotropic size factor for the whole run. The tree keeps its size.
   object_size_variants:
-    enabled: false
+    enabled: true
     scales: [
       0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0,
       1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.07, 1.08, 1.09, 1.1,

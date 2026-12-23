@@ -87,7 +87,10 @@ goals planned, no path through the scene, both kinds of unreachable goal refused
    collides with, so a hole that the decomposition closes is closed for both.
 2. **Scene** (`configs/scenes/<object>/`): all objects at nominal poses, `manipulated_object`,
    `reference_object` (what goals are relative to; an `object_groups` entry for several objects that
-   move together), and per object `symmetry` and `pose_randomization`.
+   move together), and per object `symmetry` and `pose_randomization`. For a goal that is a place on
+   the table, the reference is a marker: a static object with `collides: false`, which nothing touches
+   and the planner ignores (`cup/tabletop_cup_pyramid_base_wxai.yaml`). `scripts/view_goals.py` shows
+   the starts and the goals.
 3. **Grasp task** (`configs/grasp/tasks/<object>/`): a copy of an existing one. Leave
    `grasp_compatibility` disabled until there is a target.
 4. **Release task** (`configs/release/tasks/<object>/`): `goals.release_goal_pose` (after the release) and

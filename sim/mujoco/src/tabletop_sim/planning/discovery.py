@@ -186,6 +186,9 @@ class Discovery:
     key = json.loads(json.dumps(configs))
     key["grasp_task"].pop("grasp_compatibility")
     key["release_task"]["start"].pop("dataset")
+    for o in key["scene"]["objects"]:
+      if o["collides"]:
+        o.pop("collides")  # Runs from before the option have no such key.
     key_file = self.stages / "key.json"
     if key_file.is_file():
       if json.loads(key_file.read_text(encoding="utf-8")) != key:

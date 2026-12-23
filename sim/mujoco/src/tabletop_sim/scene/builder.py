@@ -130,6 +130,8 @@ def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.Mj
     common["mass"] = obj.mass * s**3
   else:
     common["density"] = obj.density
+  if not obj.collides:
+    common |= {"contype": 0, "conaffinity": 0}
 
   if obj.primitive == "mesh":
     assert obj.asset_path is not None
@@ -144,6 +146,8 @@ def object_spec(obj: ObjectConfig, size_scale: float | None = None) -> mujoco.Mj
       density=0.0,
       **_mesh_visual_kwargs(spec, obj),
     )
+    if not obj.collides:
+      return spec
     if obj.collision_size and size_scale is not None:
       uservert, userface = _box_mesh(obj.collision_size)
       spec.add_mesh(

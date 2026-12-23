@@ -131,7 +131,7 @@ class GeometricFilter:
     g = robot.gripper
     self.object = object_geometry(scene.manipulated, device)
     self.nominal = t(scene.manipulated.nominal_pose)
-    others = [o for o in scene.objects if o.name != scene.manipulated_object]
+    others = [o for o in scene.objects if o.name != scene.manipulated_object and o.collides]
     self.others = [(object_geometry(o, device), t(o.nominal_pose)) for o in others]
     self.points = [t(np.concatenate([_fill(p, POINT_SPACING_M) for p in f])) for f in g.fingers]
     self.points.append(t(np.concatenate([_fill(p, 2 * POINT_SPACING_M) for p in g.palm])))

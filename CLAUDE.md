@@ -54,6 +54,7 @@ python scripts/visualize_grasps.py results/tape_hang    # pictures and videos of
 # Release skill: generate start states once per (scene, task, grasp checkpoint), then train.
 python scripts/generate_release_starts.py --scene configs/scenes/tape/tabletop_tape_box_ruler_wxai.yaml \
     --task configs/release/tasks/tape/release_tape.yaml --grasp-checkpoint logs/rsl_rl/<exp>/<run>/model_N.pt
+python scripts/view_goals.py --scene ... --task ...         # start poses, transport and release goal of a release task; R draws a new start
 python scripts/view_release_starts.py --scene ... --task ... [--dataset PT] [--shuffle]   # step through the starts (arrow keys)
 python scripts/train.py --skill release --scene ... --task ... --agent.experiment-name NAME
 python scripts/play.py --skill release --scene ... --task ... --checkpoint-file ...

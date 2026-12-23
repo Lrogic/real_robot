@@ -57,6 +57,8 @@ def _scene_params(scene: SceneConfig) -> dict[str, Any]:
     d = asdict(o)
     for name in ("color", "texture_path", "asset_path", "collision_asset_path"):
       d.pop(name)
+    if o.collides:
+      d.pop("collides")  # Datasets from before the option have no such key.
     # Files by name, so that a dataset can move between checkouts.
     d["collision_asset_paths"] = [f"{p.parent.name}/{p.name}" for p in o.collision_asset_paths]
     objects.append(d)

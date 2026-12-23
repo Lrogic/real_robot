@@ -210,6 +210,10 @@ class ObjectConfig:
   """One of ``SYMMETRIES``, in the object's local frame. It selects equivalent orientations for
   grasp targets and goals; it never changes the simulated state."""
   pose_randomization: PoseRandomizationConfig = field(default_factory=PoseRandomizationConfig)
+  collides: bool = True
+  """False: a marker, drawn and placed like any object, that nothing can touch and the planner
+  ignores. As the ``reference_object`` it makes goals relative to a place on the table. It must be
+  static. The start layout check still keeps the other objects off it."""
 
   @property
   def nominal_pose(self) -> Pose:
@@ -218,6 +222,8 @@ class ObjectConfig:
   @property
   def num_collision_geoms(self) -> int:
     """Number of collision geoms ``object_spec`` creates for this object."""
+    if not self.collides:
+      return 0
     if self.primitive == "mesh" and not self.collision_size:
       return len(self.collision_asset_paths) or 1
     return 1
@@ -336,6 +342,11 @@ class ObjectConfig:
       if isinstance(friction_raw, (int, float))
       else _vec(f"{where}.friction", friction_raw, 3)
     )
+    collides = data.get("collides", True)
+    if not isinstance(collides, bool):
+      raise ConfigError(f"{where}.collides must be a bool, got {collides!r}")
+    if not collides and data.get("dynamic", True):
+      raise ConfigError(f"{where}: an object that does not collide needs 'dynamic: false', or it falls")
     mass = data.get("mass")
     randomization = PoseRandomizationConfig.from_dict(
       data.get("pose_randomization", {}), f"{where}.pose_randomization"
@@ -373,6 +384,7 @@ class ObjectConfig:
       solimp=solimp,  # type: ignore[arg-type]
       symmetry=_symmetry(where, data.get("symmetry", "none")),
       pose_randomization=randomization,
+      collides=collides,
     )
 
 
@@ -456,8 +468,8 @@ class SupportSurfaceConfig:
 def _box_top_height(obj: ObjectConfig) -> float:
   """World z of the upward-facing face of a static, horizontally placed box."""
   where = f"scene.support_surface: object {obj.name!r}"
-  if obj.primitive != "box" or obj.dynamic or len(obj.initial_poses) != 1:
-    raise ConfigError(f"{where} must be a static box with exactly one initial pose")
+  if obj.primitive != "box" or obj.dynamic or not obj.collides or len(obj.initial_poses) != 1:
+    raise ConfigError(f"{where} must be a static, colliding box with exactly one initial pose")
   pose = obj.initial_poses[0]
   w, x, y, z = pose[3:]
   # Bottom row of the rotation matrix: world z of each box axis.
@@ -507,6 +519,11 @@ class SceneConfig:
     if self.reference_object is None:
       return None
     return next(u for u in self.placement_units if u.name == self.reference_object)
+
+  @property
+  def touchable_reference(self) -> tuple[str, ...]:
+    """The reference's members that can be touched: none for a marker."""
+    return tuple(m for m in self.reference.members if self.object(m).collides) if self.reference else ()
 
   def _check_reference(self) -> None:
     names = [o.name for o in self.objects]

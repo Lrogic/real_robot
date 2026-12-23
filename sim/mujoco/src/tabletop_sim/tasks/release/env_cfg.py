@@ -57,11 +57,11 @@ def collision_targets(scene: SceneConfig) -> tuple[str, ...]:
   """What the robot is penalized for touching: the support surface and the reference objects."""
   support = scene.support_surface
   surface = (support.object,) if support is not None and support.object is not None else ()
-  return (*surface, *reference_members(scene))
+  return (*surface, *scene.touchable_reference)
 
 
 def _support_pair_group(scene: SceneConfig, task: ReleaseTaskConfig) -> ContactPairGroup:
-  names = reference_members(scene)
+  names = scene.touchable_reference
   partners = tuple(g for o in scene.objects if o.name in names for g in scene_pair_geoms(o))
   return ContactPairGroup(SUPPORT_PAIRS, partners, task.domain_randomization.friction.support_object)
 
@@ -244,15 +244,14 @@ def _metrics(task: ReleaseTaskConfig, scene: SceneConfig, ent: common_cfg.Entiti
       params={"sensor_names": tuple(contact_sensor_name(c) for c in collision_targets(scene))},
       reduce="max",
     ),
-    # ... and the reference objects alone.
-    "touched_relative": MetricsTermCfg(
-      func=m.collided,
-      params={
-        "sensor_names": tuple(contact_sensor_name(c) for c in reference_members(scene))
-      },
-      reduce="max",
-    ),
   }
+  if scene.touchable_reference:
+    # ... and the reference objects alone.
+    metrics["touched_relative"] = MetricsTermCfg(
+      func=m.collided,
+      params={"sensor_names": tuple(contact_sensor_name(c) for c in scene.touchable_reference)},
+      reduce="max",
+    )
   # The lowest score over the episode's gripper openings, and its factors.
   for name in ("release_stillness", "release_closeness", "release_quality"):
     metrics[name] = MetricsTermCfg(
@@ -312,6 +311,7 @@ def make_release_env_cfg_from_configs(
       mode="reset",
       params={"source": mdp.recorded_physics, "object_name": obj.name},
     )
+  if pair_groups and scene.touchable_reference:
     support_pairs = _support_pair_group(scene, task)
     pair_groups = (*pair_groups, support_pairs)
     events["randomize_support_pair_friction"] = EventTermCfg(
