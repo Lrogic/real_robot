@@ -12,7 +12,7 @@ from tabletop_sim.embodiments import get_embodiment
 from tabletop_sim.planning.config import GraspEvaluationConfig, GraspSamplingConfig, PlannerConfig
 from tabletop_sim.planning.geometry import ObjectGeometry, automatic_sphere_count, object_geometry, object_parts, pack_spheres
 from tabletop_sim.planning.robot_model import BASE_LINK, FINGER_LINKS, compose, invert, pose_error, robot_model
-from tabletop_sim.planning.sampling import Candidates, GeometricFilter, approach_rotation, sample_candidates
+from tabletop_sim.planning.sampling import Candidates, GeometricFilter, approach_rotation, grasp_grid, sample_candidates
 from tabletop_sim.scene.config import load_scene_config
 from tabletop_sim.tasks.grasp.env_cfg import CONFIGS_DIR
 
@@ -180,19 +180,20 @@ def test_no_sphere_count_means_curobos_rule():
   assert len(pack_spheres(parts, None)) == 28 and len(pack_spheres(parts, 100)) == 100
 
 
-def test_approach_directions_are_uniform_over_the_sphere():
-  robot, scene = robot_model(get_embodiment(ROBOTS[0])), load_scene_config(TAPE)
-  c = sample_candidates(scene, robot, GraspSamplingConfig(num_candidates=40000), 0)
+def test_the_grid_has_every_combination_once():
+  robot, scene, cfg = robot_model(get_embodiment(ROBOTS[0])), load_scene_config(TAPE), GraspSamplingConfig()
+  c, grid = sample_candidates(scene, robot, cfg, 0), grasp_grid(cfg)
+  # 3 elevations x 8 sides x 4 rolls, and 8 different turns straight down; 5 x 5 x 5 positions, 3 gaps.
+  assert len(c) == (3 * 8 * 4 + 8) * 125 * 3 == 39000 == len(grid["depth"])
+  assert len(torch.unique(torch.cat((c.grasps, c.openings[:, None]), -1).round(decimals=5), dim=0)) == len(c)
   nominal = torch.tensor(scene.manipulated.nominal_pose, dtype=torch.float).expand(len(c), 7)
   world = compose(nominal, c.grasps)
-  approach = quat_apply(world[:, 3:], torch.tensor([[1.0, 0, 0]]).expand(len(c), 3))
-  # Height of a uniform direction is uniform; from above, the approach points down.
-  down = -approach[:, 2]
-  assert down.min() > -1e-3
-  counts = torch.histc(down, 10, 0, 1) / len(c)
-  assert (counts - 0.1).abs().max() < 0.01
-  azimuth = torch.atan2(approach[:, 1], approach[:, 0])
-  assert (torch.histc(azimuth, 12, -math.pi, math.pi) / len(c) - 1 / 12).abs().max() < 0.01
+  approach = quat_apply(world[:, 3:], torch.tensor([[1.0, 0, 0]]).expand(len(c), 3)).double()
+  # The gripper comes from its azimuth and elevation, and points back at the object.
+  a, e = torch.deg2rad(grid["azimuth_deg"]), torch.deg2rad(grid["elevation_deg"])
+  assert torch.allclose(approach, -torch.stack((e.cos() * a.cos(), e.cos() * a.sin(), e.sin()), -1), atol=1e-5)
+  some = sample_candidates(scene, robot, GraspSamplingConfig(num_candidates=500), 0)
+  assert len(some) == 500 and torch.equal(some.grasps, c.grasps[some.ids]) and torch.equal(some.openings, c.openings[some.ids])
 
 
 def test_sampled_positions_use_the_extent_along_each_grippers_axes():
@@ -208,7 +209,7 @@ def test_sampled_positions_use_the_extent_along_each_grippers_axes():
   shares = torch.stack(shares)
   depth = shares[:, 0] * cfg.depth_samples
   assert torch.allclose(depth, depth.round(), atol=1e-2) and depth.round().min() == 1 and depth.round().max() == 5
-  across = shares[:, 1:] * 10 - 0.5
+  across = shares[:, 1:] * 5 - 0.5
   assert torch.allclose(across, across.round(), atol=1e-2)
   again = sample_candidates(scene, robot, cfg, 0)
   assert torch.equal(again.grasps, c.grasps) and torch.equal(again.openings, c.openings)

@@ -16,6 +16,7 @@ import numpy as np
 import torch
 
 from tabletop_sim.planning.config import PlannerConfig
+from tabletop_sim.planning.curobo_scenes import GROUND_SIZE_M, LaneScenes
 from tabletop_sim.planning.planner import IK, OK, PATH, MotionPlanner
 from tabletop_sim.planning.robot_model import FINGER_LINKS, HELD_LINK, TCP_LINK, pose_error
 from tabletop_sim.scene.config import SceneConfig
@@ -88,7 +89,12 @@ class CuroboPlanner(MotionPlanner):
     paddings = {p.data_ptr(): p for s in solvers for p in [s.kinematics.config.self_collision_config.sphere_padding]}
     self._paddings = [(p, p.clone()) for p in paddings.values()]
     """What cuRobo adds to each sphere against the arm itself: (in use, without a margin)."""
-    self._meshes: dict[tuple[str, int, float], np.ndarray] = {}
+    ground = None
+    if scene.ground_altitude is not None:
+      ground = np.eye(4)
+      ground[2, 3] = scene.ground_altitude - GROUND_SIZE_M[2] / 2
+      ground = np.linalg.inv(pose_matrix(scene.robot.base_pose)) @ ground
+    self.scenes = LaneScenes(self._planner.scene_collision_checker.data, self.parts, self.object_name, ground)
     self.seconds = {"world": 0.0, "ik": 0.0, "plan": 0.0}
     """Time spent, for the throughput report."""
     self.problems = {"ik": 0, "plan": 0}
@@ -107,41 +113,14 @@ class CuroboPlanner(MotionPlanner):
 
   # Loading problems into cuRobo's lanes.
 
-  def _obstacles_of(self, i: int, poses: dict[str, np.ndarray], scale: float):
-    from curobo.scene import Cuboid, Mesh, Scene
-
-    cuboids, meshes = [], []
-    for name in self._obstacles:
-      T = pose_matrix(tuple(poses[name][i]))
-      size = scale if name == self.object_name else 1.0
-      for k, part in enumerate(self.parts[name]):
-        if part.box is not None:
-          G, half = part.box
-          at = T @ np.block([[G[:3, :3], size * G[:3, 3:]], [np.zeros((1, 3)), np.ones((1, 1))]])
-          cuboids.append(Cuboid(name=f"{name}/{k}", pose=pose_list(at), dims=(2 * size * half).tolist()))
-          continue
-        # cuRobo keeps meshes on the GPU by name, so every size needs a name of its own.
-        key = (name, k, round(size, 6))
-        if key not in self._meshes:
-          self._meshes[key] = (part.vertices * size).astype(np.float32)
-        meshes.append(
-          Mesh(name=f"{name}/{k}@{size:.6f}", pose=pose_list(T), vertices=self._meshes[key], faces=part.faces)
-        )
-    if self.scene.ground_altitude is not None:
-      base = np.linalg.inv(pose_matrix(self.scene.robot.base_pose))
-      ground = np.eye(4)
-      ground[2, 3] = self.scene.ground_altitude - 0.05
-      cuboids.append(Cuboid(name="ground", pose=pose_list(base @ ground), dims=[4.0, 4.0, 0.1]))
-    return Scene(cuboid=cuboids, mesh=meshes)
-
   def _load(self, ids: torch.Tensor, start: torch.Tensor | None) -> None:
     """Problem ``ids[k]``'s world and gripper into lane k."""
     assert self.world is not None
     t0 = time.perf_counter()
-    poses = {n: self.world.object_poses[n][ids].double().cpu().numpy() for n in self._obstacles}
-    scales = self.world.scale[ids].tolist()
-    for lane, scale in enumerate(scales):
-      self._planner.update_world(self._obstacles_of(lane, poses, scale), env_idx=lane)
+    names = self._obstacles
+    self.scenes.move(names, torch.stack([self.world.object_poses[n][ids] for n in names], 1), self.world.scale[ids])
+    if self._planner.graph_planner is not None:
+      self._planner.graph_planner.reset_buffer()  # Its nodes belong to the worlds before.
     spheres = self.gripper_spheres(ids, start)
     lanes = torch.arange(len(ids), device=self.device)[:, None]
     for name in FINGER_LINKS:
@@ -243,9 +222,3 @@ class CuroboPlanner(MotionPlanner):
       for i in pending.tolist():
         reason[i] = PATH if reachable[i] else IK
     return success, reason, solved, steps
-
-
-def pose_list(T: np.ndarray) -> list[float]:
-  from tabletop_sim.planning.robot_model import _pose
-
-  return [float(v) for v in _pose(T)]

@@ -105,28 +105,26 @@ with a handle, a front or an opening on one side.
 
 | Stage | What | Where |
 |---|---|---|
-| sample | Approach uniform over the area of the configured part of the sphere, uniform roll. The object's vertices projected onto the gripper's axes give a 10 × 10 grid across and 5 fingertip depths; one cell each. A random gap from the list. | `sampling.py` |
+| sample | Every combination of 8 sides, 4 elevations, 4 rolls, a 5 × 5 grid across and 5 fingertip depths (the object's vertices projected onto the gripper's axes) and 3 gaps: 39,000. | `sampling.py` |
 | geometry | Open gripper against the object, table and reference: no overlap beyond 1 mm, some object between the pads. | `sampling.py` |
 | IK | A collision-free arm posture within the policies' soft joint limits. Optional: one at the transport goal too (`preliminary_transport_ik`). | cuRobo |
 | plan | Ready pose → open gripper at the grasp. No pre-grasp point, approach direction or straight line. The object stays an obstacle. | cuRobo |
 | nominal | Close, lift to the grasp task's goal, hold, transport, all physical. | MuJoCo + cuRobo |
-| perception | 20 trials with the grasp task's pose noise. The planner aims at the perceived object. | |
-| workspace | 50 trials with the scene's placement ranges. | |
-| disturbance | 20 trials of shaking after the lift, then transport. | |
-| combined | 100 trials with everything, plus the physics ranges and size variants. | |
-| finalists | The best 5 again on 200 combined trials of their own. | |
+| shortlist | Of more than 50 that worked, the half that slipped less, thinned to 50 that differ. | `discovery.py` |
+| combined | 20 trials each with the grasp task's pose noise (the planner aims at the perceived object), the scene's placement ranges, the physics ranges and the size variants. | MuJoCo + cuRobo |
+| final | The best 10 again on 100 combined trials of their own. | |
+| disturbance | The same 10: 10 trials of shaking after the lift, then transport, everything else nominal. | |
+
+Pose noise alone (`perception_trials`) and placement alone (`workspace_trials`) can be tested before the combined trials, as
+filters. They are off: the combined trials have both, and every trial costs three cuRobo plans, which is where the time goes.
 
 - A trial succeeds if the object was grasped, lifted, held and transported. Failed plans and grasps
   count as failures. Every candidate gets the same trials.
-- A candidate goes on after perception and workspace with at least `min_progress_rate`, and after the
-  disturbance test with at least `min_success_rate` (0.90). If none is left, the run says so,
-  writes no `best_grasp.yaml` and exits with an error.
-- The winner has the highest combined success rate on the finalists' own trials. Among those within
-  one standard error of it, the one that slipped least wins.
+- The winner has the highest success rate in the final. Among those within one standard error of it, the one that did best
+  when shaken wins, then the one that slipped least. Shaking drops no candidate: the task has none, and the transport moves
+  the object already. If no candidate ever succeeds, the run says so, writes no `best_grasp.yaml` and exits with an error.
 - A disturbance the arm cannot perform (joint limits, speed, acceleration, collision) is drawn again
-  up to `max_resamples` times, then the trial is left out: outcome 2 in `trial_results.npz`. A rate from fewer than
-  `min_valid_fraction` valid trials does not qualify.
-- More than `max_candidates` nominal successes are thinned to a spread of different grasps.
+  up to `max_resamples` times, then the trial is left out: outcome 2 in `trial_results.npz`.
 - The scores never enter the PPO reward. It only gets the target pose.
 
 **What the planner knows:** the object's size, the poses of the reference objects, and the object's
@@ -142,6 +140,8 @@ the fingers close, is reported beside it.
 
 ### Results
 
+- `report.txt`: read this first. How far the candidates came for every value of the grid, why trials failed, the tested
+  grasps ranked, and where the time went.
 - `best_grasp.yaml`: object, `target_position`, `target_quaternion`, opening, success rates and how
   far the achieved grasps were from the target. Nothing is written into a task config.
 - `ranked_grasps.json`: every candidate that reached the robustness tests.
@@ -197,7 +197,8 @@ scene or physics ranges.
   the bounding box, 3 to 100. For the tape that is 28, which leave out up to 19 mm: more than the margin.
 - **`planner.py`** is the interface (`update_world`, `solve_ik`, `plan_to_tcp_pose`, `attach_object`,
   `plan_to_object_pose`, `detach_object`, `validate_trajectory`), **`curobo_planner.py`** the solver.
-  Every problem has its own world, so `batch_size` (8) different scenes are solved together. The arm and the
+  `curobo_scenes.py` moves the obstacles for all problems at once; cuRobo's own loading builds them anew one by one, which took
+  longer than the planning (21 s against 17 s in `check_planner.py`). Every problem has its own world, so `batch_size` (8) different scenes are solved together. The arm and the
   gripper's body keep a 5 mm margin, the fingers none, or no grasp could be planned. In the transport the arm, the
   fingers and the carried object all keep `carrying_margin_m` (2 cm) from the scene (not from each other); in the lift and
   the shaking the object keeps none.

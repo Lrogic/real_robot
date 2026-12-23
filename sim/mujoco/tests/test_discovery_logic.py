@@ -11,8 +11,8 @@ import yaml
 
 from tabletop_sim.planning.attempt import MEASUREMENTS, Shakes
 from tabletop_sim.planning.config import DisturbanceConfig, PlanningConfig
-from tabletop_sim.planning.discovery import COMBINED, DISTURBANCE, PERCEPTION, WORKSPACE, Discovery, choose, success_rate
-from tabletop_sim.planning.release_starts import _balanced, perturbed_goals
+from tabletop_sim.planning.discovery import COMBINED, DISTURBANCE, FINAL, PERCEPTION, WORKSPACE, Discovery, choose, success_rate
+from tabletop_sim.planning.release_starts import balanced, perturbed_goals
 from tabletop_sim.planning.robot_model import pose_error
 from tabletop_sim.planning.sampling import Candidates
 from tabletop_sim.scene.config import GraspCompatibilityConfig, load_grasp_configs, load_scene_config
@@ -42,6 +42,18 @@ def test_best_grasp_is_the_highest_rate_and_slip_breaks_near_ties():
   assert choose(rows, _data([0.6, 0.9, 0.7], [0.0, 0.005, 0.0])) == 8
   assert choose(rows, _data([0.6, 0.90, 0.89], [0.0, 0.005, 0.001])) == 9
   assert choose(rows, _data([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])) is None
+  # A perfect score of 100 trials is not certain either.
+  assert choose(rows, _data([1.0, 0.99, 0.9], [0.005, 0.001, 0.0])) == 8
+
+
+def test_shaking_decides_only_between_grasps_that_are_too_close_to_call():
+  rows, slips = np.array([7, 8, 9]), [0.001, 0.005, 0.0]
+  shaken = np.stack([(np.arange(10) < n).astype(int) for n in (7, 10, 10)])
+  assert choose(rows, _data([0.95, 0.94, 0.80], slips), shaken) == 8
+  assert choose(rows, _data([0.95, 0.94, 0.80], slips), np.ones((3, 10), dtype=int)) == 7  # Then the slip.
+  # One success of one shake that could be performed is no better than nine of ten.
+  shaken = np.array([[1] * 9 + [0], [1] + [2] * 9, [2] * 10])
+  assert choose(rows, _data([0.95, 0.94, 0.80], slips), shaken) == 7
 
 
 class FakeDiscovery(Discovery):
@@ -69,12 +81,15 @@ class FakeDiscovery(Discovery):
   def _record(self, *_):
     pass
 
+  def replay(self, candidate_id, test, trial):
+    self.replayed.append((candidate_id, test, trial))
+
 
 def _search(tmp_path, rates, **overrides):
   scene, task = load_grasp_configs(FILES["scene"], FILES["grasp_task"])
-  cfg = PlanningConfig().with_overrides({"robustness.finalists": 2, **overrides})
+  cfg = PlanningConfig().with_overrides({"robustness.finalists": 2, "robustness.combined_trials": 100, **overrides})
   search = FakeDiscovery(scene, task, load_release_task_config(FILES["release_task"]), cfg, tmp_path, "cpu", files=FILES)
-  search.true_rates, search.asked = rates, []
+  search.true_rates, search.asked, search.replayed = rates, [], []
   return search
 
 
@@ -83,13 +98,13 @@ RATES = {
   PERCEPTION: [0.95, 1.00, 0.90, 1.00, 0.20],
   WORKSPACE: [0.90, 0.98, 0.86, 0.96, 1.00],
   DISTURBANCE: [1.00, 0.40, 0.95, 1.00, 1.00],
-  COMBINED: [0.84, 0.88, 0.79, 0.91, 1.00],
-  "final": [0.86, 0.88, 0.79, 0.90, 1.00],
+  COMBINED: [0.84, 0.88, 0.79, 0.91, 0.50],
+  FINAL: [0.86, 0.89, 0.79, 0.90, 0.50],
 }
 
 
-def test_the_specs_example_selects_d(tmp_path):
-  """Grasp D: the best combined rate among those that pass the disturbance test."""
+def test_two_rounds_and_shaking_select_the_grasp(tmp_path):
+  """Candidates 10 and 30 reach the final and are too close to call there; 10 does not hold when shaken."""
   search = _search(tmp_path, RATES)
   summary = search.run()
   assert summary["status"] == "selected"
@@ -97,26 +112,34 @@ def test_the_specs_example_selects_d(tmp_path):
   assert best["candidate_id"] == 30 and best["object"] == "tape"
   assert best["metrics"]["combined_success_rate"] == pytest.approx(0.91)
   assert best["metrics"]["final_success_rate"] == pytest.approx(0.90)
-  # Dropped for perception (40) and for shaking (10), they cost no further trials.
-  assert [(n, r) for n, r, _ in search.asked] == [
-    (PERCEPTION, [0, 1, 2, 3, 4]), (WORKSPACE, [0, 1, 2, 3]), (DISTURBANCE, [0, 1, 2, 3]), (COMBINED, [0, 2, 3]), ("final", [3, 0]),
-  ]  # fmt: skip
+  assert search.asked == [(COMBINED, [0, 1, 2, 3, 4], 100), (FINAL, [3, 1], 100), (DISTURBANCE, [3, 1], 10)]
+  assert search.replayed == [(30, FINAL, t) for t in (90, 91, 92, 93)]
   ranked = json.loads((tmp_path / "ranked_grasps.json").read_text(encoding="utf-8"))
-  assert [e["candidate_id"] for e in ranked[:3]] == [30, 0, 20]
-  assert [e["eligible"] for e in ranked] == [True, True, True, False, False]
+  assert [e["candidate_id"] for e in ranked] == [30, 10, 0, 20, 40]
+  assert ranked[0]["failures"][FINAL] == {"lift: slipped": 10}
   assert summary["funnel"] == {
     "Candidates sampled": 100, "Geometrically feasible": 20, "Grasp plans found": 6, "Stable grasps": 0,
-    "Transport plans found": 0, "Successful transports": 5, "Robust grasps": 3,
+    "Transport plans found": 0, "Successful transports": 5, "Shortlisted": 5, "Finalists": 2,
   }  # fmt: skip
   with np.load(tmp_path / "trial_results.npz") as data:
-    assert data["combined/outcome"].shape == (3, 100)
+    assert data["combined/outcome"].shape == (5, 100) and len(data["grid/azimuth_deg"]) == 6
+  report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+  assert "lift: slipped" in report and "elevation_deg" in report
+
+
+def test_optional_filters_drop_grasps_before_the_combined_trials(tmp_path):
+  search = _search(tmp_path, RATES, **{"robustness.perception_trials": 20, "robustness.workspace_trials": 50})
+  search.run()
+  assert [(n, r) for n, r, _ in search.asked][:3] == [
+    (PERCEPTION, [0, 1, 2, 3, 4]), (WORKSPACE, [0, 1, 2, 3]), (COMBINED, [0, 1, 2, 3]),
+  ]  # fmt: skip
 
 
 def test_no_robust_grasp_is_reported_and_writes_no_target(tmp_path):
-  rates = {**RATES, DISTURBANCE: [0.5] * 5}
+  rates = {**RATES, COMBINED: [0.0] * 5}
   (tmp_path / "best_grasp.yaml").write_text("stale: true")
   summary = _search(tmp_path, rates).run()
-  assert "disturbance" in summary["status"]
+  assert "combined" in summary["status"]
   assert not (tmp_path / "best_grasp.yaml").exists()
   assert (tmp_path / "ranked_grasps.json").is_file()
 
@@ -162,6 +185,19 @@ def test_spread_keeps_distinct_grasps(tmp_path):
   assert {50, 51} <= set(kept.tolist()) and len(kept) == 4
 
 
+def test_the_shortlist_prefers_grasps_that_slipped_less(tmp_path):
+  search = _search(tmp_path, RATES, **{"robustness.max_candidates": 4})
+  p = torch.zeros(20, 7)
+  p[:, 0], p[:, 3] = torch.linspace(0, 0.2, 20), 1.0
+  c = Candidates(torch.arange(20), p, torch.full((20,), 0.046))
+  nominal = {"slip_m": np.linspace(0.009, 0.0, 20), "slip_rad": np.zeros(20)}
+  nominal["slip_rad"][19] = np.radians(9.9)  # Turned in the grip instead.
+  good = np.arange(1, 20)
+  kept = search.shortlist(c, good, nominal)
+  assert len(kept) == 4 and kept.min() >= 9 and 19 not in kept
+  assert search.shortlist(c, good[:4], nominal).tolist() == [1, 2, 3, 4]
+
+
 def test_shakes_leave_and_return_smoothly_within_their_ranges():
   cfg = DisturbanceConfig()
   s = Shakes.sample(cfg, 64, 3, "cpu")
@@ -193,7 +229,7 @@ def test_transport_goal_noise_is_clipped_and_leaves_other_axes():
 
 def test_dataset_rows_are_taken_from_every_size():
   scale = torch.tensor([0.9] * 50 + [1.0] * 5 + [1.1] * 50)
-  keep = scale[_balanced(scale, 30)]
+  keep = scale[balanced(scale, 30)]
   assert len(keep) == 30 and (keep == 1.0).sum() == 5
   assert abs(int((keep == 0.9).sum()) - int((keep == scale[-1]).sum())) <= 1
 

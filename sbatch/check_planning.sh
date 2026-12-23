@@ -5,7 +5,7 @@
 #   sbatch /scratch/st-sdutta10-1/$USER/real_robot/sbatch/check_planning.sh
 #
 # These steps, each reported as PASSED or FAILED at the end of the log:
-#   planner     scripts/check_planner.py: FK against MuJoCo, IK, plans, carried object, throughput,
+#   planner     scripts/check_planner.py: scenes moved against scenes rebuilt, FK against MuJoCo, IK, plans, carried object, throughput,
 #               GPU memory (results/check_planner: every path, and why the ones that touch something do)
 #   tests       the planner tests on the real cuRobo, and the physics tests of the planning modules
 #               (results/test_collisions: pictures and videos of what touched something in them)
@@ -63,7 +63,7 @@ step() {
 python -c "import curobo, torch, warp; print('curobo', curobo.__version__, 'torch', torch.__version__, 'warp', warp.__version__)"
 step planner python -u scripts/check_planner.py
 step tests python -m pytest -q tests/test_planning_config.py tests/test_planning_geometry.py \
-    tests/test_planner_interface.py tests/test_discovery_logic.py tests/test_planning_sim.py
+    tests/test_planner_interface.py tests/test_curobo_scenes.py tests/test_discovery_logic.py tests/test_planning_sim.py
 step discovery python -u scripts/discover_grasps.py --debug --restart \
     --scene configs/scenes/tape/tabletop_tape_box_ruler_wxai.yaml \
     --grasp-task configs/grasp/tasks/tape/grasp_tape_10hz.yaml \

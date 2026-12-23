@@ -335,7 +335,7 @@ class StartGenerator:
       summary["problem"] = f"{total} of {opts.num_rows} rows" + (f", none at sizes {sorted(round(x, 3) for x in lacking)}" if lacking else "")
       return summary
     data = {k: torch.cat([r[k] for r in rows]) for k in starts.TENSOR_KEYS}
-    data = {k: v[_balanced(data["variant_scale"], opts.num_rows)] for k, v in data.items()}
+    data = {k: v[balanced(data["variant_scale"], opts.num_rows)] for k, v in data.items()}
     sim = self.sim
     meta = {
       **starts.generation_key(self.release, self.scene),
@@ -347,7 +347,7 @@ class StartGenerator:
     return summary
 
 
-def _balanced(scale: torch.Tensor, count: int) -> torch.Tensor:
+def balanced(scale: torch.Tensor, count: int) -> torch.Tensor:
   """``count`` rows, taken in turn from every object size, so that no size runs short."""
   rank = torch.zeros(len(scale), dtype=torch.long)
   for s in scale.unique():

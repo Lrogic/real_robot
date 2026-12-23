@@ -1,18 +1,22 @@
 """Offline grasp discovery: which TCP pose, relative to the object, most reliably grasps, lifts and
 carries it to where the release policy takes over.
 
-  sample       random candidates from the object's mesh (``sampling.py``)
+  sample       a grid of candidates over the object's mesh (``sampling.py``)
   geometry     the open gripper fits there with some of the object between the pads
   ik           a collision-free arm configuration exists (and, optionally, one at the transport goal)
   plan         a collision-free motion from the ready pose exists
   nominal      grasp, lift and transport work physically with everything at its nominal pose
-  robustness   success rates over shared trial sets: perception noise, object placement,
-               disturbance (shaking), and all of them with the physics randomization ("combined")
-  finalists    the best few again, on combined trials of their own
+  shortlist    of more than ``max_candidates`` that worked, the half that slipped less, thinned to
+               grasps that differ
+  combined     success rates over a shared trial set: perception noise, object placement, sizes and
+               physics together. Optionally, noise alone and placement alone before it, as filters
+  final        the best few again, on combined trials of their own
+  disturbance  the same few, shaken after the lift with everything nominal
 
-The winner has the highest combined success rate among the candidates that pass the disturbance
-test. The rates count every trial, failed grasps and plans included. The result is a grasp target
-for the grasp task's reward (``grasp_compatibility.target_file``); the rates never enter training.
+The winner has the highest success rate in the final; of those too close to call, the one that held
+best when shaken, then the one that slipped least. The rates count every trial, failed grasps and
+plans included. The result is a grasp target for the grasp task's reward
+(``grasp_compatibility.target_file``); the rates never enter training.
 
 Every stage is saved under ``<output>/stages`` as it runs, and an interrupted run continues there.
 """
@@ -24,6 +28,7 @@ import json
 import math
 import os
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -37,8 +42,9 @@ from tabletop_sim.planning.config import PlanningConfig
 from tabletop_sim.planning.executor import TrajectoryExecutor
 from tabletop_sim.planning.planner import MotionPlanner, Plan, World, make_planner
 from tabletop_sim.planning.recording import Recorder
+from tabletop_sim.planning.release_starts import balanced
 from tabletop_sim.planning.robot_model import compose, invert
-from tabletop_sim.planning.sampling import Candidates, GeometricFilter, sample_candidates
+from tabletop_sim.planning.sampling import Candidates, GeometricFilter, grasp_grid, sample_candidates
 from tabletop_sim.planning.sim import PlanningSim, Trials, check_reference
 from tabletop_sim.planning.transport import symmetric_goals
 from tabletop_sim.scene.config import SceneConfig, TaskConfig, read_config
@@ -49,6 +55,8 @@ UNTESTED, FAILED, SUCCEEDED, INVALID = -1, 0, 1, 2
 """Outcome codes of ``trial_results.npz``. INVALID: the disturbance had no feasible motion."""
 PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL = "perception", "workspace", "disturbance", "combined", "final"
 TESTS = (PERCEPTION, WORKSPACE, DISTURBANCE, COMBINED, FINAL)
+REPLAYS = 4
+"""Failed trials of the winner's final that are simulated again and recorded, for the videos."""
 
 
 def plain(value: Any) -> Any:
@@ -108,6 +116,7 @@ class Discovery:
     self._sim: tuple[bool, PlanningSim, TrajectoryExecutor, GraspAttempts] | None = None
     self.stages = output / "stages"
     self.timing: dict[str, dict[str, float]] = {}
+    self._work: dict[str, float] = {}
     self._resume_or_start()
 
   # Infrastructure.
@@ -126,6 +135,8 @@ class Discovery:
           f"{self.output} holds a run with other settings; give another --output, or --restart to discard it"
         )
       self.log(f"continuing the run in {self.output}")
+      if (self.stages / "timing.json").is_file():
+        self.timing = json.loads((self.stages / "timing.json").read_text(encoding="utf-8"))
     self.stages.mkdir(parents=True, exist_ok=True)
     key_file.write_text(json.dumps(key), encoding="utf-8")
     folder = self.output / "resolved_configs"
@@ -171,9 +182,24 @@ class Discovery:
     path.with_suffix(".tmp").replace(path)
 
   def _timed(self, name: str, count: int, seconds: float) -> None:
-    t = self.timing.setdefault(name, {"count": 0, "seconds": 0.0})
+    t = self.timing.setdefault(name, {"count": 0, "seconds": 0.0, "runs": 0})
     t["count"] += count
     t["seconds"] += seconds
+    t["runs"] += 1
+    for k, v in self._planner_work().items():
+      t[k] = t.get(k, 0.0) + v
+    # For the report of a run that is continued.
+    (self.stages / "timing.json").write_text(json.dumps(self.timing), encoding="utf-8")
+
+  def _planner_work(self) -> dict[str, float]:
+    """What the planner did since the last call: seconds and problems by kind."""
+    p = self._planner
+    if p is None or not hasattr(p, "seconds"):
+      return {}
+    now = {f"{k}_seconds": v for k, v in p.seconds.items()} | {f"{k}_problems": float(v) for k, v in p.problems.items()}
+    out = {k: v - self._work.get(k, 0.0) for k, v in now.items()}
+    self._work = now
+    return out
 
   # Stages 1 to 3.
 
@@ -206,6 +232,7 @@ class Discovery:
     self._timed("geometric filter", len(everything), time.perf_counter() - t0)
     c = everything[ok].to(self.device)
     counts["fits"] = len(c)
+    ids = {"sampled": everything.ids, "fits": c.ids.cpu()}
     self.log(f"geometry: {len(c)} of {len(everything)} fit; dropped {dropped}")
 
     planner = self.planner
@@ -216,7 +243,7 @@ class Discovery:
     reachable = planner.solve_ik(tcp).success if len(c) else torch.zeros(0, dtype=torch.bool, device=self.device)
     self._timed("IK", len(c), time.perf_counter() - t0)
     c, tcp = c[reachable], tcp[reachable]
-    counts["feasible"] = len(c)
+    counts["feasible"], ids["reachable"] = len(c), c.ids.cpu()
     self.log(f"IK: {len(c)} reachable without collision")
 
     if cfg.grasp_evaluation.preliminary_transport_ik and len(c):
@@ -233,7 +260,7 @@ class Discovery:
         can |= planner.solve_ik(compose(goals[:, k], c.grasps)).success
       planner.detach_object()
       c, tcp = c[can], tcp[can]
-      counts["transport_reachable"] = len(c)
+      counts["transport_reachable"], ids["transport_reachable"] = len(c), c.ids.cpu()
       self.log(f"preliminary transport IK: {len(c)} left")
 
     plans, keep = [], []
@@ -248,7 +275,7 @@ class Discovery:
     self._timed("approach plans", len(c), time.perf_counter() - t0)
     c = c[torch.cat(keep)] if keep else c
     counts["planned"] = len(c)
-    out = {"counts": counts, "dropped": dropped, "candidates": c.to("cpu"), "paths": plans}
+    out = {"counts": counts, "dropped": dropped, "ids": ids, "candidates": c.to("cpu"), "paths": plans}
     self._save("plans", out)
     return out
 
@@ -331,11 +358,17 @@ class Discovery:
         state[k][mine] = v.cpu().numpy()[envs_np]
       self._save(name, state)
       seconds = time.perf_counter() - t0
+      before = self.timing.get(f"{name} trials", {}).copy()
       self._timed(f"{name} trials", len(mine), seconds)
+      spent = {k: v - before.get(k, 0.0) for k, v in self.timing[f"{name} trials"].items() if k.endswith("_seconds")}
+      split = ", ".join(f"{k[:-8]} {v:.0f} s" for k, v in spent.items())
+      if torch.cuda.is_available():
+        free, total = torch.cuda.mem_get_info()
+        split += f"; {(total - free) / 2**30:.1f} of {total / 2**30:.1f} GiB of the GPU taken"
       tested = state["outcome"] != UNTESTED
       self.log(
         f"{name}: {int(tested.sum())}/{count} trials, {int((state['outcome'] == SUCCEEDED).sum())} succeeded "
-        f"({len(mine) / seconds:.3g}/s)"
+        f"({len(mine)} in {seconds:.0f} s{f', of which {split}' if split else ''})"
       )
     return state
 
@@ -361,7 +394,11 @@ class Discovery:
       if name == DISTURBANCE:
         trials = sim.nominal_trials(count)
       else:
-        trials = sim.sample_trials(count, seed, poses=name != PERCEPTION, perception=name != WORKSPACE)
+        # The envs' sizes are spread evenly: trials that are too need the fewest waves.
+        drawn = max(count, sim.num_envs) if randomize else count
+        trials = sim.sample_trials(drawn, seed, poses=name != PERCEPTION, perception=name != WORKSPACE)
+        if randomize:
+          trials = trials[balanced(trials.scale.cpu(), count).to(self.device)]
       stored = {"trials": trials.state_dict(), "seed": seed}
       self._save(f"{name}_trials", stored)
     return Trials.from_state_dict(stored["trials"], self.device)
@@ -376,6 +413,16 @@ class Discovery:
     jobs = torch.cartesian_prod(torch.from_numpy(rows), torch.arange(count)).reshape(-1, 2)
     out = self._run_jobs(name, name in (COMBINED, FINAL), c, trials, jobs, shakes)
     return {k: v.reshape(len(rows), count, *v.shape[1:]) for k, v in out.items() if k != "jobs"}
+
+  def shortlist(self, c: Candidates, good: np.ndarray, nominal: dict[str, np.ndarray]) -> np.ndarray:
+    """The nominal successes to test: all, or of too many the half that slipped less, spread."""
+    count, ev = self.cfg.robustness.max_candidates, self.cfg.grasp_evaluation
+    if len(good) <= count:
+      return good
+    # Shares of the slip allowed.
+    slip = np.maximum(nominal["slip_m"] / ev.max_relative_slip_m, np.degrees(nominal["slip_rad"]) / ev.max_relative_rotation_deg)
+    steady = np.sort(good[np.argsort(slip[good], kind="stable")[: max(count, math.ceil(len(good) / 2))]])
+    return self.spread(c, steady, slip[steady], count)
 
   def spread(self, c: Candidates, rows: np.ndarray, slip: np.ndarray, count: int) -> np.ndarray:
     """At most ``count`` of ``rows``, spread over the grasps found (farthest first in position and
@@ -399,24 +446,18 @@ class Discovery:
     c, paths, nominal = self.nominal()
     results: dict[str, tuple[np.ndarray, dict[str, np.ndarray]]] = {}
     good = np.flatnonzero(nominal["outcome"] == SUCCEEDED) if nominal else np.zeros(0, dtype=np.int64)
-    tested = self.spread(c, good, nominal["slip_m"][good], rob.max_candidates) if len(good) else good
+    tested = self.shortlist(c, good, nominal) if len(good) else good
     self.log(f"nominal: {len(good)} grasps work, {len(tested)} go on to the robustness tests")
     left = tested
     plan = [(PERCEPTION, rob.perception_trials), (WORKSPACE, rob.workspace_trials)]
-    if rob.disturbance.enabled:
-      plan.append((DISTURBANCE, rob.disturbance.trials))
     plan.append((COMBINED, rob.combined_trials))
     for name, count in plan:
       if count == 0 or len(left) == 0:
         continue
       results[name] = (left, self._test(name, c, left, count))
-      rate, valid = success_rate(results[name][1]["outcome"])
-      if name == DISTURBANCE:
-        enough = valid >= rob.disturbance.min_valid_fraction * count
-        left = left[enough & (rate >= rob.disturbance.min_success_rate)]
-      elif name != COMBINED:
-        left = left[rate >= rob.min_progress_rate]
-      self.log(f"{name}: {len(left)} candidates left")
+      if name != COMBINED:
+        left = left[success_rate(results[name][1]["outcome"])[0] >= rob.min_progress_rate]
+        self.log(f"{name}: {len(left)} candidates left")
 
     best: int | None = None
     finalists = np.zeros(0, dtype=np.int64)
@@ -426,13 +467,36 @@ class Discovery:
       finalists = rows[np.argsort(-rate, kind="stable")[: rob.finalists]]
       finalists = finalists[np.isin(finalists, rows[rate > 0])]
       if rob.finalist_trials and len(finalists):
+        self.log(f"the best {len(finalists)} go to the final")
         # Trials the ranking has not seen: the best of many noisy scores is otherwise flattered.
         results[FINAL] = (finalists, self._test(FINAL, c, finalists, rob.finalist_trials))
+      shaken = None
+      if rob.disturbance.enabled and len(finalists):
+        results[DISTURBANCE] = (finalists, self._test(DISTURBANCE, c, finalists, rob.disturbance.trials))
+        shaken = results[DISTURBANCE][1]["outcome"]
       if len(finalists):
         rows, decisive = results.get(FINAL, results[COMBINED])
-        best = choose(rows, decisive)
+        at = [int(np.flatnonzero(rows == r)[0]) for r in finalists]
+        best = choose(finalists, {k: v[at] for k, v in decisive.items()}, shaken)
+    # First, so that a crash in what follows costs no results.
+    summary = self._write(c, nominal, good, results, tested, finalists, best)
     self._record(c, paths, nominal, good, finalists, best)
-    return self._write(c, nominal, good, results, finalists, best)
+    if best is not None and FINAL in results:
+      self._replay_failures(int(c.ids[best]), best, results[FINAL])
+    return summary
+
+  def _replay_failures(self, candidate_id: int, best: int, final: tuple[np.ndarray, dict[str, np.ndarray]]) -> None:
+    """Record some failed trials of the winner, of as many kinds as there are."""
+    rows, data = final
+    k = int(np.flatnonzero(rows == best)[0])
+    failed = np.flatnonzero(data["outcome"][k] == FAILED)
+    kind = [f"{data['stage'][k][t]}: {data['reason'][k][t]}" for t in failed]
+    turn = [kind[:i].count(v) for i, v in enumerate(kind)]
+    for i in sorted(range(len(failed)), key=lambda i: turn[i])[:REPLAYS]:
+      t = int(failed[i])
+      if not (self.output / "visualizations" / "replays" / f"{candidate_id}_{FINAL}_{t}.npz").is_file():
+        self.log(f"recording final trial {t} of {candidate_id} again ({kind[i]})")
+        self.replay(candidate_id, FINAL, t)
 
   # Outputs.
 
@@ -515,7 +579,20 @@ class Discovery:
     }])  # fmt: skip
     return folder / f"{name}.npz"
 
-  def _write(self, c, nominal, good, results, finalists, best) -> dict[str, Any]:
+  def _by_setting(self, c: Candidates, good: np.ndarray, tested: np.ndarray, finalists: np.ndarray) -> dict[str, dict]:
+    """How many candidates with each value of the grid came how far: shows which values matter, and
+    whether the best sit at the edge of the grid."""
+    grid, ids = grasp_grid(self.cfg.grasp_sampling), dict(self.find_plans().get("ids", {}))
+    ids |= {"planned": c.ids, "worked": c.ids[good], "shortlist": c.ids[tested], "finalists": c.ids[finalists]}
+    out: dict[str, dict] = {}
+    for name, values in grid.items():
+      for stage, rows in ids.items():
+        for value, count in Counter(round(v, 4) for v in values[rows].tolist()).items():
+          out.setdefault(name, {}).setdefault(str(value), {})[stage] = count
+      out[name] = {k: out[name][k] for k in sorted(out[name], key=float)} if name in out else {}
+    return out
+
+  def _write(self, c, nominal, good, results, tested, finalists, best) -> dict[str, Any]:
     rob = self.cfg.robustness
     counts = dict(self.find_plans()["counts"])
     stable = int(np.nansum(nominal["lifted"])) if nominal else 0
@@ -528,7 +605,8 @@ class Discovery:
       "Stable grasps": stable,
       "Transport plans found": carried,
       "Successful transports": len(good),
-      "Robust grasps": len(robust),
+      "Shortlisted": len(tested),
+      "Finalists": len(finalists),
     }
     failures: dict[str, int] = {}
     if nominal:
@@ -553,19 +631,24 @@ class Discovery:
       status = "no grasp completed the nominal grasp, lift and transport"
     elif len(robust) == 0:
       status = (
-        f"no candidate passed the robustness filters (at least {rob.min_progress_rate:g} of the perception and "
-        f"workspace trials, {rob.disturbance.min_success_rate:g} of the disturbance trials)"
+        f"no candidate passed the filters (at least {rob.min_progress_rate:g} of the perception and workspace trials)"
       )
     else:
-      status = "no robust candidate succeeded in any combined trial"
+      status = "no candidate succeeded in any combined trial"
     summary = {
       "status": status, "scene": self.scene.scene_name, "object": self.scene.manipulated_object, "funnel": funnel,
-      "nominal_failures": dict(sorted(failures.items(), key=lambda kv: -kv[1])), "timing": self.timing,
+      "nominal_failures": dict(sorted(failures.items(), key=lambda kv: -kv[1])),
+      "geometry_dropped": self.find_plans().get("dropped", {}),
+      "test_failures": {k: failure_counts(d["stage"], d["reason"]) for k, (_, d) in results.items()},
+      "by_setting": self._by_setting(c, good, tested, finalists), "timing": self.timing,
     }  # fmt: skip
+    if torch.cuda.is_available():
+      summary["gpu_peak_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
     (self.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (self.output / "ranked_grasps.json").write_text(json.dumps(ranked, indent=2) + "\n", encoding="utf-8")
     arrays: dict[str, np.ndarray] = {
       "candidate_id": c.ids.numpy(), "grasp": c.grasps.numpy(), "opening_m": c.openings.numpy(),
+      **{f"grid/{k}": v[c.ids].numpy() for k, v in grasp_grid(self.cfg.grasp_sampling).items()},
       **{f"nominal/{k}": v for k, v in nominal.items() if k != "jobs"},
     }  # fmt: skip
     for name, (rows, data) in results.items():
@@ -585,6 +668,8 @@ class Discovery:
       target.write_text(note + yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     elif target.is_file():
       target.unlink()
+    summary["report"] = describe_run(summary, ranked)
+    (self.output / "report.txt").write_text(summary["report"] + "\n", encoding="utf-8")
     return summary
 
   def _entry(self, c: Candidates, nominal: dict, results: dict, r: int) -> dict[str, Any]:
@@ -595,7 +680,7 @@ class Discovery:
                                 "nominal_shift_m": rounded(nominal["grasp_shift_m"][r]),
                                 "nominal_shift_deg": rounded(np.degrees(nominal["grasp_shift_rad"][r])),
                                 "gap_closed_m": rounded(nominal["gap_closed_m"][r])}  # fmt: skip
-    eligible = False
+    eligible, failures = False, {}
     for name, (rows, data) in results.items():
       at = np.flatnonzero(rows == r)
       if len(at) == 0:
@@ -604,6 +689,7 @@ class Discovery:
       rate, valid = success_rate(data["outcome"][k : k + 1])
       metrics[f"{name}_success_rate"] = rounded(rate[0])
       metrics[f"{name}_trials"] = int(valid[0])
+      failures[name] = failure_counts(data["stage"][k], data["reason"][k])
       if name == COMBINED:
         eligible = True  # Only candidates that passed the filters get here.
       if name in (COMBINED, FINAL) or (name == WORKSPACE and COMBINED not in results):
@@ -623,8 +709,10 @@ class Discovery:
       "target_position": rounded(c.grasps[r, :3].numpy()),
       "target_quaternion": rounded(c.grasps[r, 3:].numpy()),
       "initial_gripper_opening_m": rounded(float(c.openings[r])),
+      "grid": {k: rounded(float(v[c.ids[r]])) for k, v in grasp_grid(self.cfg.grasp_sampling).items()},
       "eligible": eligible,
       "metrics": metrics,
+      "failures": failures,
       "achieved_grasp": achieved,
     }
 
@@ -643,23 +731,73 @@ def success_rate(outcome: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
   return (outcome == SUCCEEDED).sum(1) / np.maximum(valid, 1), valid
 
 
-def choose(rows: np.ndarray, data: dict[str, np.ndarray]) -> int | None:
-  """The candidate with the highest success rate; among those within one standard error of it, the
-  one whose object moved least in the grip."""
+def failure_counts(stage: np.ndarray, reason: np.ndarray) -> dict[str, int]:
+  """How often every kind of failure ended a trial, most frequent first."""
+  kinds = Counter(f"{s}: {r}" for s, r in zip(np.ravel(stage).tolist(), np.ravel(reason).tolist(), strict=True) if s)
+  return dict(kinds.most_common())
+
+
+def choose(rows: np.ndarray, data: dict[str, np.ndarray], shaken: np.ndarray | None = None) -> int | None:
+  """The candidate with the highest success rate. Among those within one standard error of it, the
+  one that did best when ``shaken`` (outcomes of the same rows), then the one whose object moved
+  least in the grip."""
   rate, valid = success_rate(data["outcome"])
   top = int(np.argmax(rate))
   if rate[top] == 0:
     return None
-  margin = math.sqrt(rate[top] * (1 - rate[top]) / max(int(valid[top]), 1))
+  # At least one trial's worth: the error of 100 out of 100 is not zero.
+  n = max(int(valid[top]), 1)
+  margin = max(math.sqrt(rate[top] * (1 - rate[top]) / n), 1 / n) + 1e-9
   close = np.flatnonzero(rate >= rate[top] - margin)
   won = data["outcome"] == SUCCEEDED
   slip = [float(np.nanmean(data["slip_m"][k][won[k]])) if won[k].any() else math.inf for k in close]
-  return int(rows[close[int(np.argmin(slip))]])
+  held = np.zeros(len(close))
+  if shaken is not None:
+    share, count = success_rate(shaken[close])
+    held = (share * count + 1) / (count + 2)  # The same, for shakes the arm could not perform.
+  return int(rows[close[min(range(len(close)), key=lambda k: (-held[k], slip[k]))]])
 
 
 def format_table(rows: dict[str, Any]) -> str:
-  width = max(len(k) for k in rows)
+  width = max((len(k) for k in rows), default=0)
   return "\n".join(f"{k:<{width}}  {v}" for k, v in rows.items())
+
+
+def describe_run(summary: dict[str, Any], ranked: list[dict[str, Any]]) -> str:
+  """``report.txt``: the whole run on two pages."""
+  out = [f"{summary['object']} in {summary['scene']}: {summary['status']}", "", format_table(summary["funnel"])]
+  out += ["", "Dropped by the geometric test", format_table(summary["geometry_dropped"])]
+  out += ["", "Failures of the nominal attempts", format_table(summary["nominal_failures"])]
+  for name, kinds in summary["test_failures"].items():
+    out += ["", f"Failures in the {name} trials", format_table(kinds)]
+
+  out += ["", "How far the candidates came, by grid setting"]
+  for name, values in summary["by_setting"].items():
+    stages = list(dict.fromkeys(s for v in values.values() for s in v))
+    out.append(f"{name:>14}" + "".join(f"{s:>20}" for s in stages))
+    out += [f"{value:>14}" + "".join(f"{counts.get(s, 0):>20}" for s in stages) for value, counts in values.items()]
+
+  percent = lambda v: "-" if v is None else f"{100 * v:.0f}%"  # noqa: E731
+  length = lambda v: "-" if v is None else f"{1000 * v:.1f}"  # noqa: E731
+  out += ["", "Tested grasps, best first. Slip and shift: means of the successful trials (mm)"]
+  out.append(f"{'id':>7}{'azimuth':>9}{'elevation':>11}{'roll':>6}{'gap mm':>8}{'combined':>10}{'final':>7}{'shaken':>8}{'slip':>7}{'shift':>7}  failures in the last test")
+  for e in ranked:
+    m, a, g = e["metrics"], e["achieved_grasp"], e["grid"]
+    last = e["failures"].get(FINAL, e["failures"].get(COMBINED, {}))
+    out.append(
+      f"{e['candidate_id']:>7}{g['azimuth_deg']:>9.0f}{g['elevation_deg']:>11.0f}{g['roll_deg']:>6.0f}{1000 * g['opening_m']:>8.0f}"
+      f"{percent(m.get('combined_success_rate')):>10}{percent(m.get('final_success_rate')):>7}{percent(m.get('disturbance_success_rate')):>8}"
+      f"{length(a.get('mean_slip_m')):>7}{length(a.get('mean_shift_m')):>7}  " + ", ".join(f"{k} {v}" for k, v in last.items())
+    )
+
+  out += ["", "Time (s): in all, and in the planner for loading worlds, IK and planning"]
+  out.append(f"{'stage':<22}{'done':>7}{'waves':>7}{'all':>7}{'world':>8}{'ik':>7}{'plan':>7}{'ik goals':>10}{'plans':>8}")
+  for name, t in summary["timing"].items():
+    cells = [t["count"], t["runs"], t["seconds"], *(t.get(k, 0.0) for k in ("world_seconds", "ik_seconds", "plan_seconds", "ik_problems", "plan_problems"))]
+    out.append(f"{name:<22}" + "".join(f"{v:>{w}.0f}" for v, w in zip(cells, (7, 7, 7, 8, 7, 7, 10, 8), strict=True)))
+  if "gpu_peak_gib" in summary:
+    out.append(f"peak GPU memory of torch: {summary['gpu_peak_gib']} GiB")
+  return "\n".join(out)
 
 
 __all__ = ["Discovery", "STAGES", "choose", "format_table", "plain", "success_rate"]

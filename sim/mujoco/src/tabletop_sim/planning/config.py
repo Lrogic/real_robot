@@ -132,26 +132,31 @@ class ExecutionConfig:
 
 @dataclass(frozen=True)
 class GraspSamplingConfig:
-  num_candidates: int = 100000
-  lateral_samples: tuple[int, int] = (10, 10)
+  """Every combination of these is a candidate (``sampling.grasp_grid``)."""
+
+  num_candidates: int | None = None
+  """Take only this many of them, at random. None: all."""
+  lateral_samples: tuple[int, int] = (5, 5)
   """Positions across the object's extent along the closing direction and across the fingers."""
   depth_samples: int = 5
-  azimuth_range_deg: tuple[float, float] = (-180.0, 180.0)
-  elevation_range_deg: tuple[float, float] = (0.0, 90.0)
-  """Of the approach direction: 90 straight down, 0 horizontal, negative from below. Directions
-  are uniform over the sphere's area in the range."""
-  roll_range_deg: tuple[float, float] = (-180.0, 180.0)
+  azimuth_samples: int = 8
+  """Directions around the object, evenly spaced from world +x at its nominal pose."""
+  elevations_deg: tuple[float, ...] = (0.0, 30.0, 60.0, 90.0)
+  """Of the approach direction: 90 straight down, 0 horizontal, negative from below."""
+  roll_samples: int = 4
+  """Turns of the gripper about the approach direction, evenly spaced from closing horizontally."""
   gripper_openings_m: tuple[float, ...] = (0.024, 0.046, 0.080)
   """Total gap between the finger pads before closing (twice one carriage's position)."""
 
   def __post_init__(self) -> None:
     where = "planning.grasp_sampling"
-    _positive(where, self, "num_candidates", "depth_samples")
+    _positive(where, self, "depth_samples", "azimuth_samples", "roll_samples")
+    if self.num_candidates is not None:
+      _positive(where, self, "num_candidates")
     if min(self.lateral_samples) < 1:
       raise ConfigError(f"{where}.lateral_samples must be positive, got {list(self.lateral_samples)}")
-    _range(where, "azimuth_range_deg", self.azimuth_range_deg, -180, 180)
-    _range(where, "elevation_range_deg", self.elevation_range_deg, -90, 90)
-    _range(where, "roll_range_deg", self.roll_range_deg, -180, 180)
+    if not self.elevations_deg or min(self.elevations_deg) < -90 or max(self.elevations_deg) > 90:
+      raise ConfigError(f"{where}.elevations_deg must list angles in [-90, 90], got {list(self.elevations_deg)}")
     if not self.gripper_openings_m or min(self.gripper_openings_m) <= 0:
       raise ConfigError(f"{where}.gripper_openings_m must list positive gaps")
 
@@ -192,7 +197,8 @@ class DisturbanceConfig:
   each, with amplitudes and frequencies uniform in the ranges and a smooth start and end."""
 
   enabled: bool = True
-  trials: int = 20
+  trials: int = 10
+  """Of each finalist. They only decide between finalists that are too close to call."""
   duration_s: float = 3.0
   settle_s: float = 0.5
   translation_amplitude_m: tuple[float, float] = (0.01, 0.03)
@@ -200,9 +206,6 @@ class DisturbanceConfig:
   frequency_hz: tuple[float, float] = (0.5, 2.0)
   max_resamples: int = 5
   """Draws of an infeasible motion before the trial is dropped as invalid."""
-  min_success_rate: float = 0.90
-  min_valid_fraction: float = 0.5
-  """Share of the trials that must have had a feasible motion for the rate to count."""
 
   def __post_init__(self) -> None:
     where = "planning.robustness.disturbance"
@@ -211,22 +214,24 @@ class DisturbanceConfig:
     _range(where, "translation_amplitude_m", self.translation_amplitude_m, 0, 0.2)
     _range(where, "rotation_amplitude_deg", self.rotation_amplitude_deg, 0, 90)
     _range(where, "frequency_hz", self.frequency_hz, 0.01, 20)
-    _fraction(where, self, "min_success_rate", "min_valid_fraction")
 
 
 @dataclass(frozen=True)
 class RobustnessConfig:
-  perception_trials: int = 20
-  workspace_trials: int = 50
-  combined_trials: int = 100
+  perception_trials: int = 0
+  """Pose noise alone, and object placement alone: filters before the combined trials, which have
+  both. 0: skipped."""
+  workspace_trials: int = 0
+  combined_trials: int = 20
+  """Pose noise, placement, physics and sizes together, for every candidate on the shortlist."""
   difficulty: float = 1.0
   """Curriculum difficulty of the pose noise and the physics ranges."""
-  max_candidates: int = 200
-  """Nominal successes that go on to these tests, spread over the grasps found."""
+  max_candidates: int = 50
+  """The shortlist: of more nominal successes, the half that slipped less, thinned to different grasps."""
   min_progress_rate: float = 0.5
-  """Success rate below which a candidate skips the tests that are left."""
-  finalists: int = 5
-  finalist_trials: int = 200
+  """Success rate in the perception and workspace trials below which a candidate is dropped."""
+  finalists: int = 10
+  finalist_trials: int = 100
   """Combined trials, drawn independently, that decide between the finalists."""
   disturbance: DisturbanceConfig = field(default_factory=DisturbanceConfig)
 

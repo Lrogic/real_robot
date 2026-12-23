@@ -1,21 +1,24 @@
 """Grasp candidates from the manipulated object's mesh alone, and the geometric test that drops the
 hopeless ones. Nothing here knows what the object is.
 
-A candidate is a TCP pose relative to the object plus the finger gap before closing. Each one draws
+A candidate is a TCP pose relative to the object plus the finger gap before closing. The candidates
+are every combination of
 
-  approach   the TCP's +x axis, uniform over the area of the configured part of the sphere (world
+  approach   the TCP's +x axis, from ``azimuth_samples`` sides at each of ``elevations_deg`` (world
              directions at the object's nominal pose: elevation 90 comes straight down)
-  roll       of the fingers about it, uniform
-  position   the object's vertices are projected onto the gripper's axes; one cell centre of the
+  roll       ``roll_samples`` turns of the fingers about it
+  position   the object's vertices are projected onto the gripper's axes; the cell centres of the
              ``lateral_samples`` grid over their extent along the closing axis (TCP y) and across
-             the fingers (TCP z), and one of ``depth_samples`` fingertip depths from the object's
-             near end to its far end
-  opening    one of ``gripper_openings_m``: the total gap between the pads, two carriage strokes
+             the fingers (TCP z), and ``depth_samples`` fingertip depths from the object's near end
+             to its far end
+  opening    ``gripper_openings_m``: the total gap between the pads, two carriage strokes
+
+Straight down, a turn of the side and a roll are the same: such copies are left out.
 """
 
 from __future__ import annotations
 
-import math
+import functools
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,7 +39,7 @@ CHUNK = 256
 @dataclass
 class Candidates:
   ids: torch.Tensor
-  """``(N,)`` position in the sampled sequence, which the seed reproduces."""
+  """``(N,)`` row of the ``grasp_grid``."""
   grasps: torch.Tensor
   """``(N, 7)`` TCP pose in the object frame at nominal size."""
   openings: torch.Tensor
@@ -64,36 +67,52 @@ def approach_rotation(azimuth: torch.Tensor, elevation: torch.Tensor, roll: torc
   return torch.stack((x, cr * y0 + sr * z0, cr * z0 - sr * y0), -1)
 
 
+@functools.lru_cache(maxsize=4)
+def grasp_grid(cfg: GraspSamplingConfig) -> dict[str, torch.Tensor]:
+  """The settings of every candidate, by its id: angles (deg), grid cells and the opening (m)."""
+  turns = lambda n: [360.0 * k / n for k in range(n)]  # noqa: E731
+  directions = torch.tensor(
+    [(a, e, r) for e in cfg.elevations_deg for a in turns(cfg.azimuth_samples) for r in turns(cfg.roll_samples)],
+    dtype=torch.double,
+  )
+  R = approach_rotation(*torch.deg2rad(directions).T).flatten(1)
+  _, first = np.unique(np.round(R.numpy(), 6) + 0.0, axis=0, return_index=True)
+  directions = directions[torch.from_numpy(np.sort(first))]
+  rest = torch.cartesian_prod(
+    torch.arange(cfg.depth_samples).double(), *(torch.arange(n).double() for n in cfg.lateral_samples),
+    torch.tensor(cfg.gripper_openings_m, dtype=torch.double),
+  )  # fmt: skip
+  d, r = len(directions), len(rest)
+  rows = torch.cat((directions.repeat_interleave(r, 0), rest.repeat(d, 1)), 1)
+  names = ("azimuth_deg", "elevation_deg", "roll_deg", "depth", "closing", "across", "opening_m")
+  return dict(zip(names, rows.unbind(1), strict=True))
+
+
 def sample_candidates(scene: SceneConfig, robot: RobotModel, cfg: GraspSamplingConfig, seed: int) -> Candidates:
   cfg.check_openings(robot.emb)
-  g = torch.Generator().manual_seed(seed)
-  n = cfg.num_candidates
-  u = torch.rand(n, 3, generator=g, dtype=torch.double)
-
-  def between(range_deg: tuple[float, float], x: torch.Tensor) -> torch.Tensor:
-    lo, hi = (math.radians(v) for v in range_deg)
-    return lo + (hi - lo) * x
-
-  # Uniform over the sphere's area: its height is, not its elevation.
-  low, high = (math.sin(math.radians(v)) for v in cfg.elevation_range_deg)
-  elevation = torch.asin((low + (high - low) * u[:, 1]).clamp(-1, 1))
-  R_world = approach_rotation(between(cfg.azimuth_range_deg, u[:, 0]), elevation, between(cfg.roll_range_deg, u[:, 2]))
+  grid = grasp_grid(cfg)
+  ids = torch.arange(len(grid["depth"]))
+  if cfg.num_candidates is not None and cfg.num_candidates < len(ids):
+    ids = torch.randperm(len(ids), generator=torch.Generator().manual_seed(seed))[: cfg.num_candidates].sort().values
+  grid, n = {k: v[ids] for k, v in grid.items()}, len(ids)
+  R_world = approach_rotation(*(torch.deg2rad(grid[k]) for k in ("azimuth_deg", "elevation_deg", "roll_deg")))
   nominal = torch.tensor(scene.manipulated.nominal_pose[3:], dtype=torch.double).expand(n, 4)
   R = torch.stack([quat_apply_inverse(nominal, R_world[..., k]) for k in range(3)], -1)
 
   vertices = torch.tensor(object_geometry(scene.manipulated).vertices, dtype=torch.double)
-  low3, high3 = torch.full((n, 3), torch.inf, dtype=torch.double), torch.full((n, 3), -torch.inf, dtype=torch.double)
-  for part in vertices.split(256):
-    p = torch.einsum("vj,njk->nvk", part, R)
-    low3, high3 = torch.minimum(low3, p.amin(1)), torch.maximum(high3, p.amax(1))
+  # The extent depends on the direction only, and there are few of those.
+  _, direction = np.unique(np.round(R.flatten(1).numpy(), 9), axis=0, return_inverse=True)
+  direction = torch.from_numpy(direction.reshape(-1))
+  first = torch.full((int(direction.max()) + 1,), n).scatter_reduce(0, direction, torch.arange(n), "amin")
+  p = torch.einsum("vj,djk->dvk", vertices, R[first])
+  low3, high3 = p.amin(1)[direction], p.amax(1)[direction]
   cells = torch.tensor([cfg.depth_samples, *cfg.lateral_samples])
-  cell = torch.stack([torch.randint(int(c), (n,), generator=g) for c in cells], -1).double()
+  cell = torch.stack([grid[k] for k in ("depth", "closing", "across")], -1)
   # Depth: the fingertips reach at least one step past the near end, at most the far end.
   share = torch.cat(((cell[:, :1] + 1) / cells[0], (cell[:, 1:] + 0.5) / cells[1:]), -1)
   local = low3 + share * (high3 - low3)
-  openings = torch.tensor(cfg.gripper_openings_m)[torch.randint(len(cfg.gripper_openings_m), (n,), generator=g)]
   position = torch.einsum("njk,nk->nj", R, local)
-  return Candidates(torch.arange(n), torch.cat((position, quat_unique(quat_from_matrix(R))), -1).float(), openings)
+  return Candidates(ids, torch.cat((position, quat_unique(quat_from_matrix(R))), -1).float(), grid["opening_m"].float())
 
 
 def _fill(part: ConvexPart, spacing: float) -> np.ndarray:

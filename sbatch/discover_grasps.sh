@@ -8,8 +8,11 @@
 #   SCENE=configs/scenes/... GRASP_TASK=configs/grasp/tasks/... RELEASE_TASK=configs/release/tasks/... \
 #       OUTPUT=results/<name> sbatch .../discover_grasps.sh
 #
+# To start it only if the check of the planner passes:
+#   sbatch --dependency=afterok:$(sbatch --parsable .../check_planning.sh) .../discover_grasps.sh
+#
 # A job that ran out of time continues where it stopped when it is submitted again. Results go to
-# sim/mujoco/$OUTPUT: best_grasp.yaml, ranked_grasps.json, trial_results.npz, visualizations/.
+# sim/mujoco/$OUTPUT: report.txt, best_grasp.yaml, ranked_grasps.json, trial_results.npz, visualizations/.
 
 #SBATCH --job-name=discover_grasps
 #SBATCH --account=st-sdutta10-1-gpu
@@ -20,7 +23,7 @@
 #SBATCH --cpus-per-task=6
 #SBATCH --gpus=1
 #SBATCH --mem=48G
-#SBATCH --time=08:00:00
+#SBATCH --time=03:00:00
 #SBATCH --mail-user=rogluka@gmail.com
 #SBATCH --mail-type=ALL
 # stdout and stderr, next to this script (%u user, %x job name, %j job id).

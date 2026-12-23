@@ -36,9 +36,10 @@ def test_default_file_lists_every_option_at_its_default():
     (lambda d: d["planner"].update(velocity_scale=1.5), "velocity_scale"),
     (lambda d: d["planner"].update(carrying_margin_m=-0.01), "carrying_margin_m"),
     (lambda d: d["planner"].update(max_attempts="many"), "max_attempts"),
-    (lambda d: d["grasp_sampling"].update(elevation_range_deg=[90, 0]), "elevation_range_deg"),
+    (lambda d: d["grasp_sampling"].update(elevations_deg=[0, 100]), "elevations_deg"),
+    (lambda d: d["grasp_sampling"].update(azimuth_samples=0), "azimuth_samples"),
     (lambda d: d["grasp_sampling"].update(gripper_openings_m=[]), "gripper_openings_m"),
-    (lambda d: d["robustness"]["disturbance"].update(min_success_rate=90), "min_success_rate"),
+    (lambda d: d["robustness"].update(min_progress_rate=90), "min_progress_rate"),
     (lambda d: d["release_start_generation"].update(num_rows=0), "num_rows"),
   ],
 )

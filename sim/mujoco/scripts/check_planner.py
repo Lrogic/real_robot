@@ -30,6 +30,7 @@ from mjlab.utils.lab_api.math import quat_apply
 
 from tabletop_sim.planning.config import load_planning_config
 from tabletop_sim.planning.contacts import FINGER_NAMES, PLAN_STRIDE, RealShapes, path_gaps
+from tabletop_sim.planning.curobo_scenes import difference
 from tabletop_sim.planning.planner import IK, MotionPlanner, World, make_planner
 from tabletop_sim.planning.rendering import SceneRenderer
 from tabletop_sim.planning.robot_model import FINGER_LINKS, TCP_LINK, RobotModel, compose, invert, pose_error
@@ -198,6 +199,33 @@ def main() -> None:
   g = torch.Generator().manual_seed(0)
   lo, hi = planner.limits[:, 0], planner.limits[:, 1]
   random_q = lambda k: lo + (hi - lo) * torch.rand(k, 6, generator=g).to(dev)  # noqa: E731
+
+  # Scenes: the fast way of moving the obstacles against cuRobo's own loading, for new places and sizes.
+  if hasattr(planner, "scenes"):
+    names, m, worst = [o.name for o in scene.objects if o.name in planner.parts], args.batch_size, (0.0, "")
+    spent = {"moved": 0.0, "rebuilt": 0.0}
+    for k in range(6):
+      here = names if k % 2 else [x for x in names if x != scene.manipulated_object]  # Held every other time.
+      shift = torch.cat((0.05 * torch.randn(m, len(here), 3, generator=g), torch.randn(m, len(here), 4, generator=g)), -1).to(dev)
+      shift[..., 3:] = torch.nn.functional.normalize(shift[..., 3:], dim=-1)
+      nominal = torch.tensor([scene.object(x).nominal_pose for x in here], dtype=torch.float, device=dev)
+      poses, sizes = compose(nominal.expand(m, -1, -1), shift), torch.tensor([1.0, 0.9, 1.1], device=dev)[torch.arange(m, device=dev) % 3]
+      planner.scenes.move(here, poses, sizes)  # The first use of a size loads its meshes: not timed.
+      torch.cuda.synchronize()
+      t0 = time.perf_counter()
+      planner.scenes.move(here, poses, sizes)
+      torch.cuda.synchronize()
+      t1 = time.perf_counter()
+      moved = planner.scenes.contents()
+      t2 = time.perf_counter()
+      for lane in range(m):
+        planner.scenes.rebuild(lane, here, {x: poses[lane, j].double().cpu().numpy() for j, x in enumerate(here)}, float(sizes[lane]))
+      torch.cuda.synchronize()
+      spent["moved"] += t1 - t0
+      spent["rebuilt"] += time.perf_counter() - t2
+      worst = max(worst, difference(moved, planner.scenes.contents()))
+    check("moved scenes equal rebuilt ones", worst[0] < 1e-5,
+          f"largest difference {worst[0]:.1e} ({worst[1]}); {1e3 * spent['moved'] / 6:.1f} ms for {m} scenes, rebuilt {1e3 * spent['rebuilt'] / 6:.0f} ms")  # fmt: skip
 
   # Forward kinematics: cuRobo, ours and MuJoCo.
   from curobo.types import JointState

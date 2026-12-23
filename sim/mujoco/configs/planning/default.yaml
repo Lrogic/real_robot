@@ -71,17 +71,20 @@ execution:
   settle_s: 0.4
 
 grasp_sampling:
-  num_candidates: 100000
+  # Every combination of the values below is a candidate: 39000 with these. A number takes only that
+  # many of them, at random.
+  num_candidates: null
 
-  # Each candidate takes one random cell of this grid over the object, seen along its own orientation:
-  # [closing direction, across the fingers], and depth.
-  lateral_samples: [10, 10]
+  # Grid of positions over the object, seen along the candidate's own orientation: [closing direction,
+  # across the fingers], and depth.
+  lateral_samples: [5, 5]
   depth_samples: 5
 
-  # Approach direction and turn about it. Elevation 90: straight down; 0: horizontal.
-  azimuth_range_deg: [-180, 180]
-  elevation_range_deg: [0, 90]
-  roll_range_deg: [-180, 180]
+  # Directions around the object (8: every 45 deg), elevations of the approach (90: straight down,
+  # 0: horizontal), and turns of the gripper about it (4: every 90 deg).
+  azimuth_samples: 8
+  elevations_deg: [0, 30, 60, 90]
+  roll_samples: 4
 
   # Total gap between the finger pads before closing (m).
   gripper_openings_m: [0.024, 0.046, 0.080]
@@ -103,33 +106,36 @@ grasp_evaluation:
   max_relative_rotation_deg: 10
 
 robustness:
-  perception_trials: 20
-  workspace_trials: 50
-  combined_trials: 100
+  # The shortlist: of more nominal successes, the half that slipped less, thinned to grasps that differ.
+  max_candidates: 50
+
+  # Round 1, every candidate on the shortlist: pose noise, object placement, physics and sizes together.
+  combined_trials: 20
+
+  # Round 2, the best of round 1, on trials of their own. The highest success rate here wins.
+  finalists: 10
+  finalist_trials: 100
+
+  # Optional filters before round 1: pose noise alone and object placement alone. 0: skipped. A
+  # candidate below min_progress_rate is dropped.
+  perception_trials: 0
+  workspace_trials: 0
+  min_progress_rate: 0.5
 
   # Curriculum difficulty of the pose noise and physics ranges.
   difficulty: 1.0
 
-  # Nominal successes tested, and the success rate below which a candidate is dropped early.
-  max_candidates: 200
-  min_progress_rate: 0.5
-
-  # The best few are compared again on trials of their own.
-  finalists: 5
-  finalist_trials: 200
-
-  # Shaking after the lift: one sinusoid along a random direction and one about a random axis.
+  # Shaking the finalists after the lift: one sinusoid along a random direction and one about a random
+  # axis. It drops none; it decides between finalists that are too close to call.
   disturbance:
     enabled: true
-    trials: 20
+    trials: 10
     duration_s: 3.0
     settle_s: 0.5
     translation_amplitude_m: [0.01, 0.03]
     rotation_amplitude_deg: [5, 15]
     frequency_hz: [0.5, 2.0]
     max_resamples: 5
-    min_success_rate: 0.90
-    min_valid_fraction: 0.5
 
 release_start_generation:
   num_rows: 50000

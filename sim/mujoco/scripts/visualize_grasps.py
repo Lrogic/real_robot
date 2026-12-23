@@ -13,7 +13,8 @@ simulates the trial again with cuRobo.
   candidates  grasps sampled (grey), feasible with a plan (blue), and working (green)
   top         the arm at the best grasps
   failures    where the nominal attempts failed, one of each kind
-  videos      the recorded attempts: the best ones shaken after the lift, and failures
+  videos      the recorded attempts: the best ones shaken after the lift, failures, and failed final
+              trials of the winner
 """
 
 from __future__ import annotations
@@ -157,7 +158,7 @@ def failures(run: Run) -> None:
 
 
 def videos(run: Run) -> None:
-  for path in sorted((run.out / "recordings").glob("*.npz")):
+  for path in (*sorted((run.out / "recordings").glob("*.npz")), *sorted((run.out / "replays").glob("*.npz"))):
     recording_video(run.scene, path, run.out / "videos" / f"{path.stem}.mp4")
     print(run.out / "videos" / f"{path.stem}.mp4")
 
