@@ -574,8 +574,8 @@ class Discovery:
 
   def _record(self, c, paths, nominal, good, finalists, best) -> None:
     """Simulate a few nominal attempts again and keep their states for ``visualize_grasps.py``: the
-    finalists and other successes (shaken after the lift), and one failure of each kind (not shaken,
-    or it would end there)."""
+    finalists and other successes (shaken after the lift, where the arm can do the shake), and one
+    failure of each kind (not shaken, or it would end there)."""
     folder = self.output / "visualizations" / "recordings"
     if not nominal or folder.is_dir():
       return

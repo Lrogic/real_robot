@@ -136,8 +136,9 @@ class GraspAttempts:
   ) -> AttemptResult:
     """``grasps``: ``(N, 7)`` TCP poses in the object frame (nominal size); ``openings``: ``(N,)``
     total finger gap (m). Row k runs in env k from row k of ``trials``. ``approach``: plans made
-    before for these starts (from the ready pose). ``shake_only``: the envs that ``shakes`` are for
-    (all by default); the others wait."""
+    before for these starts (from the ready pose). ``shake_only``, for recordings: the envs that
+    ``shakes`` are for (all by default). The others wait, and so does one whose shake is not
+    possible: it goes on without, where a test's attempt would end."""
     sim, planner, executor, cfg = self.sim, self.planner, self.executor, self.cfg
     n, dev = sim.num_envs, sim.device
     alive = torch.ones(n, dtype=torch.bool, device=dev) if active is None else active.clone()
@@ -217,6 +218,8 @@ class GraspAttempts:
       feasible, shaken, why, measured = self._shake(shakes, who)
       for name, value in measured.items():
         note(name, value, who & feasible)
+      if shake_only is not None:
+        who = who & feasible
       valid &= feasible | ~who
       fail(who & ~feasible, "disturbance", INVALID_SHAKE)
       fail(who & ~shaken, "disturbance", why)

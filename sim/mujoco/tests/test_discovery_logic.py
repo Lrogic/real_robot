@@ -360,14 +360,19 @@ def test_only_the_chosen_envs_are_shaken(monkeypatch):
   monkeypatch.setattr(attempt, "transport_held_object", carry)
   monkeypatch.setattr(attempt, "nearby_goals", lambda *_: None)
   attempts = attempt.GraspAttempts(sim, MagicMock(), executor, PlanningConfig(), goals)
-  # Env 0 has no possible shake, env 1 loses the object in it. As in the simulation, so do the idle ones.
+  # Env 0 has no possible shake and goes on without one, env 1 loses the object in it. As in the simulation, so do the idle ones.
   feasible, held = torch.tensor([False, True, True, False, False]), torch.tensor([True, False, True, True, True])
   why = np.where(held.numpy(), "", "dropped").astype(object)
   monkeypatch.setattr(attempts, "_shake", lambda shakes, active: (feasible & active, held, why, {}))
   result = attempts.run(pose, torch.full((n,), 0.04), MagicMock(), shakes=MagicMock(), approach=plan, shake_only=torch.arange(n) < 3)
-  assert result.stage.tolist() == ["disturbance", "disturbance", "", "", "transport"]
-  assert result.valid.tolist() == [False, True, True, True, True]
-  assert result.success.tolist() == [False, False, True, True, False]
+  assert result.stage.tolist() == ["", "disturbance", "", "", "transport"]
+  assert result.valid.tolist() == [True] * 5
+  assert result.success.tolist() == [True, False, True, True, False]
+  # In the shaking test (no ``shake_only``) an impossible shake ends the attempt, and it does not count.
+  arrived = iter((everyone, everyone))
+  result = attempts.run(pose, torch.full((n,), 0.04), MagicMock(), shakes=MagicMock(), approach=plan)
+  assert result.stage.tolist() == ["disturbance"] * 2 + [""] + ["disturbance"] * 2
+  assert result.valid.tolist() == [False, True, True, False, False]
 
 
 def test_shakes_leave_and_return_smoothly_within_their_ranges():
