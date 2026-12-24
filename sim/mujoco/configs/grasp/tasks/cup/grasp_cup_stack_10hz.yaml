@@ -127,13 +127,13 @@ curriculum:
 # Dense reward for a desired TCP pose relative to the object. Enabled, it replaces reach and needs
 # one target: target_position + target_quaternion, or target_file (a grasp discovery result).
 grasp_compatibility:
-  enabled: false
-  weight: 1.0
+  enabled: true
+  weight: 0.5
 
   # Desired TCP pose in the symmetry-adjusted object frame (m; w, x, y, z) at size scale 1.
   target_position: null
   target_quaternion: null
-  target_file: null
+  target_file: ../../targets/cup_stack.yaml
 
   # Fine terms (1/m, 1/rad) reward precise alignment; fine_fraction is their share.
   fine_position_scale: 30.0

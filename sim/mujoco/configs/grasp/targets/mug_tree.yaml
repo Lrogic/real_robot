@@ -1,0 +1,64 @@
+# Written by scripts/discover_grasps.py. The target is the intended TCP pose in the frame of the
+# object at size 1 (its symmetric copy closest to nominal): reference this file from a grasp
+# task's grasp_compatibility.target_file.
+object: mug
+scene: wxai_tabletop_mug_tree_base8mm
+candidate_id: 32648
+target_position:
+- -0.022723
+- -0.02694
+- 0.020462
+target_quaternion:
+- 0.701057
+- 0.430459
+- 0.560986
+- -0.092296
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 225.0
+  elevation_deg: 60.0
+  roll_deg: 270.0
+  depth: 0.0
+  closing: 1.0
+  across: 2.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 0.95
+  combined_trials: 20
+  final_success_rate: 0.93
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 10
+  disturbance:
+    passed: 10
+    failed: 0
+    not_possible: 0
+failures:
+  combined:
+    'lift: slipped': 1
+  final:
+    'lift: slipped': 3
+    'lift: dropped': 2
+    'transport: arrival': 1
+    'transport: path': 1
+  disturbance: {}
+achieved_grasp:
+  nominal_position:
+  - -0.026044
+  - -0.029132
+  - 0.021456
+  nominal_quaternion:
+  - 0.689414
+  - 0.259249
+  - 0.646629
+  - -0.198418
+  nominal_shift_m: 0.004101
+  nominal_shift_deg: 25.168146
+  gap_closed_m: 0.009031
+  mean_shift_m: 0.005559
+  mean_shift_deg: 28.096426
+  mean_slip_m: 0.002051
+  mean_slip_deg: 2.256215
+  max_disturbance_slip_m: 0.001615
+  max_disturbance_slip_deg: 2.616715

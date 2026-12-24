@@ -19,8 +19,14 @@ Code: `sim/mujoco/src/tabletop_sim/planning/`. None of this runs on the real arm
 **Status (2026-12-22).** Everything around the planner was tested physically on a machine without a
 GPU, with a small stand-in planner from the tests (`tests/joint_space_planner.py`). cuRobo itself
 needs CUDA and runs on Sockeye's V100s: a small discovery finished there, but carrying still touches
-the scene too often ("Known limits"). No discovery has been run at full scale, and no policy trained
-from its result.
+the scene too often ("Known limits").
+
+**2026-12-23:** full discovery runs of seven tasks (mug, pour, stack, both pyramid cups, apple, pear) on an
+RTX 5090. Their winners are in `configs/grasp/targets/`, each named by its grasp task's `target_file`;
+`sbatch/train_grasp_all.sh` trains all seven. No policy has been trained from them yet. The search stops at the
+transport goal, so it does not see that the stacking winner's fingers meet the other cup's rim 20 to 30 mm
+before the release goal, that the mug winner's open fingers reach the tree there, or that the gripper meets
+the fruit basket 25 to 40 mm above it.
 
 ## The workflow
 
@@ -43,7 +49,7 @@ python scripts/visualize_grasps.py results/tape_hang
 # 3. Train the grasp towards it. In a copy of the grasp task:
 #      grasp_compatibility:
 #        enabled: true
-#        target_file: ../../../../results/tape_hang/best_grasp.yaml   # relative to the task file
+#        target_file: ../../../../results/tape_hang/best_grasp.yaml   # relative to the task file; kept ones: configs/grasp/targets/
 python scripts/train.py --scene configs/scenes/tape/tabletop_tape_box_ruler_wxai.yaml \
     --task configs/grasp/tasks/tape/<the copy>.yaml --agent.experiment-name grasp_tape_hang
 

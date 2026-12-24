@@ -1,0 +1,62 @@
+# Written by scripts/discover_grasps.py. The target is the intended TCP pose in the frame of the
+# object at size 1 (its symmetric copy closest to nominal): reference this file from a grasp
+# task's grasp_compatibility.target_file.
+object: cup
+scene: wxai_tabletop_cup_pyramid_base_base8mm
+candidate_id: 18944
+target_position:
+- 0.031898
+- -0.001048
+- -0.028902
+target_quaternion:
+- 0.0
+- 0.965926
+- 0.0
+- 0.258819
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 180.0
+  elevation_deg: 30.0
+  roll_deg: 180.0
+  depth: 2.0
+  closing: 2.0
+  across: 4.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 0.95
+  combined_trials: 20
+  final_success_rate: 0.99
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 8
+  disturbance:
+    passed: 8
+    failed: 0
+    not_possible: 2
+failures:
+  combined:
+    'grasp: not_grasped': 1
+  final:
+    'transport: arrival': 1
+  disturbance:
+    'disturbance: invalid_disturbance': 2
+achieved_grasp:
+  nominal_position:
+  - 0.032605
+  - -0.001509
+  - -0.029627
+  nominal_quaternion:
+  - 0.00051
+  - 0.965711
+  - -0.001522
+  - 0.259614
+  nominal_shift_m: 0.001081
+  nominal_shift_deg: 0.079129
+  gap_closed_m: 0.049665
+  mean_shift_m: 0.005431
+  mean_shift_deg: 3.45407
+  mean_slip_m: 0.003122
+  mean_slip_deg: 2.780763
+  max_disturbance_slip_m: 0.004407
+  max_disturbance_slip_deg: 2.111835
