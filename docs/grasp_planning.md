@@ -22,7 +22,9 @@ needs CUDA and runs on Sockeye's V100s: a small discovery finished there, but ca
 the scene too often ("Known limits").
 
 **2026-12-23:** full discovery runs of seven tasks (mug, pour, stack, both pyramid cups, apple, pear) on an
-RTX 5090. Their winners are in `configs/grasp/targets/`, each named by its grasp task's `target_file`;
+RTX 5090. Their winners are in `configs/grasp/targets/`, each named by its grasp task's `target_file`, except
+that the pour and the apple train towards another finalist whose approach moves the arm less
+(`cup_pour_less_movement.yaml`, `apple_basket_less_movement.yaml`; the reasons are at the top of each);
 `sbatch/train_grasp_all.sh` trains all seven. No policy has been trained from them yet. The search stops at the
 transport goal, so it does not see that the stacking winner's fingers meet the other cup's rim 20 to 30 mm
 before the release goal, that the mug winner's open fingers reach the tree there, or that the gripper meets

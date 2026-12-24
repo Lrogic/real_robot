@@ -133,7 +133,7 @@ grasp_compatibility:
   # Desired TCP pose in the symmetry-adjusted object frame (m; w, x, y, z) at size scale 1.
   target_position: null
   target_quaternion: null
-  target_file: ../../targets/cup_pour_swapped.yaml
+  target_file: ../../targets/cup_pour_less_movement.yaml
 
   # Fine terms (1/m, 1/rad) reward precise alignment; fine_fraction is their share.
   fine_position_scale: 30.0

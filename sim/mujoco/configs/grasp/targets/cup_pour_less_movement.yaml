@@ -1,0 +1,88 @@
+# The cup grasp with less arm movement: candidate 18944, chosen by hand over discovery's winner 16685
+# (cup_pour.yaml). Both are among the 10 finalists of the same discovery run (2026-12-23).
+#
+#                                                    original this one
+#   candidate                                           16685    18944
+#   turn of the gripper from the ready pose (deg)         141       62
+#   joint movement of the approach (deg)                  311      132
+#     of which the three wrist joints                     256       97
+#   success in round 1 (20 tries)                         95%      90%
+#   success in round 2 (100 tries)                       100%      86%
+#
+# Why: the original turns the wrist far round for no need, which looks convoluted and is a long way for a
+# policy to find.
+#
+# Criterion: the finalists ranked by the joint movement of their planned approach, from the ready pose to the
+# grasp (every joint's movement added up); this one has the least. Discovery itself ranks by success rate,
+# then by how little the closing fingers move the object.
+# The lower success rate is accepted: discovery follows a fixed plan, a policy sees the cup at every step.
+# Turning the original by half a turn about its approach axis (fingers swapped) shortens it too, but that
+# grasp was tested on its own (17441): 65% in round 1, so it was not used.
+#
+# The values below are discovery's own for this candidate (ranked_grasps.json), as scripts/discover_grasps.py
+# writes them. The target is the intended TCP pose in the frame of the object at size 1 (its symmetric copy
+# closest to nominal).
+object: cup
+scene: wxai_tabletop_cup_pour_base8mm
+candidate_id: 18944
+target_position:
+- 0.027685
+- -0.001048
+- 0.036782
+target_quaternion:
+- 0.965926
+- -0.0
+- 0.258819
+- -0.0
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 180.0
+  elevation_deg: 30.0
+  roll_deg: 180.0
+  depth: 2.0
+  closing: 2.0
+  across: 4.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 0.9
+  combined_trials: 20
+  final_success_rate: 0.86
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 8
+  disturbance:
+    passed: 8
+    failed: 0
+    not_possible: 2
+failures:
+  combined:
+    'grasp: not_grasped': 1
+    'lift: dropped': 1
+  final:
+    'grasp: not_grasped': 4
+    'transport: path': 4
+    'lift: dropped': 3
+    'transport: arrival': 2
+    'lift: slipped': 1
+  disturbance:
+    'disturbance: invalid_disturbance': 2
+achieved_grasp:
+  nominal_position:
+  - 0.027784
+  - -0.000808
+  - 0.036697
+  nominal_quaternion:
+  - 0.965835
+  - -0.001701
+  - 0.259153
+  - -8.2e-05
+  nominal_shift_m: 0.000255
+  nominal_shift_deg: 0.185575
+  gap_closed_m: 0.065422
+  mean_shift_m: 0.005274
+  mean_shift_deg: 3.457886
+  mean_slip_m: 0.001298
+  mean_slip_deg: 2.390904
+  max_disturbance_slip_m: 0.003213
+  max_disturbance_slip_deg: 2.100314

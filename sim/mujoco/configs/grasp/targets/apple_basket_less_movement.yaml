@@ -1,0 +1,87 @@
+# The apple grasp with less arm movement: candidate 29441, chosen by hand over discovery's winner 31763
+# (apple_basket.yaml). Both are among the 10 finalists of the same discovery run (2026-12-23).
+#
+#                                                    original this one
+#   candidate                                           31763    29441
+#   turn of the gripper from the ready pose (deg)         136       55
+#   joint movement of the approach (deg)                  236      153
+#     of which the three wrist joints                     198      119
+#   success in round 1 (20 tries)                        100%      90%
+#   success in round 2 (100 tries)                        93%      90%
+#
+# Why: the original turns the wrist far round for no need, which looks convoluted and is a long way for a
+# policy to find.
+#
+# Criterion: the finalists ranked by the joint movement of their planned approach, from the ready pose to the
+# grasp (every joint's movement added up); this one has the least. Discovery itself ranks by success rate,
+# then by how little the closing fingers move the object.
+# Turning the original by half a turn about its approach axis (fingers swapped) shortens it too, but that
+# grasp was tested on its own (32513): 70% in round 1, so it was not used.
+#
+# The values below are discovery's own for this candidate (ranked_grasps.json), as scripts/discover_grasps.py
+# writes them. The target is the intended TCP pose in the frame of the object at size 1 (its symmetric copy
+# closest to nominal).
+object: apple
+scene: wxai_tabletop_apple_basket_base8mm
+candidate_id: 29441
+target_position:
+- 0.007557
+- -0.007441
+- -0.001745
+target_quaternion:
+- 0.800103
+- 0.191342
+- 0.46194
+- -0.331414
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 135.0
+  elevation_deg: 60.0
+  roll_deg: 180.0
+  depth: 2.0
+  closing: 2.0
+  across: 3.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 0.9
+  combined_trials: 20
+  final_success_rate: 0.9
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 10
+  disturbance:
+    passed: 10
+    failed: 0
+    not_possible: 0
+failures:
+  combined:
+    'transport: ik': 1
+    'approach: path': 1
+  final:
+    'grasp: not_grasped': 3
+    'lift: dropped': 3
+    'approach: ik': 1
+    'transport: ik': 1
+    'transport: dropped': 1
+    'transport: arrival': 1
+  disturbance: {}
+achieved_grasp:
+  nominal_position:
+  - 0.008035
+  - -0.00753
+  - -0.00177
+  nominal_quaternion:
+  - 0.79737
+  - 0.196864
+  - 0.465444
+  - -0.32986
+  nominal_shift_m: 0.000506
+  nominal_shift_deg: 0.814688
+  gap_closed_m: 0.037899
+  mean_shift_m: 0.003639
+  mean_shift_deg: 4.016996
+  mean_slip_m: 0.001195
+  mean_slip_deg: 2.368419
+  max_disturbance_slip_m: 0.001718
+  max_disturbance_slip_deg: 1.57218
