@@ -1,0 +1,69 @@
+# apple_basket.yaml with the two fingers in each other's place: target_quaternion and achieved_grasp's
+# nominal_quaternion are turned half a turn about the approach axis (the TCP's x), by hand. The same
+# grasp, but a shorter turn of the wrist from the ready pose. Everything else is copied: the
+# candidate, its grid values and its success rates are those of the original finger order.
+#
+# Written by scripts/discover_grasps.py. The target is the intended TCP pose in the frame of the
+# object at size 1 (its symmetric copy closest to nominal): reference this file from a grasp
+# task's grasp_compatibility.target_file.
+object: apple
+scene: wxai_tabletop_apple_basket_base8mm
+candidate_id: 31763
+target_position:
+- 0.005529
+- 0.005456
+- -0.014346
+target_quaternion:
+- 0.800103
+- -0.191342
+- 0.46194
+- 0.331414
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 225.0
+  elevation_deg: 60.0
+  roll_deg: 0.0
+  depth: 3.0
+  closing: 2.0
+  across: 2.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 1.0
+  combined_trials: 20
+  final_success_rate: 0.93
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 10
+  disturbance:
+    passed: 10
+    failed: 0
+    not_possible: 0
+failures:
+  combined: {}
+  final:
+    'transport: ik': 3
+    'approach: robot_collision': 1
+    'transport: slipped': 1
+    'grasp: robot_collision': 1
+    'approach: ik': 1
+  disturbance: {}
+achieved_grasp:
+  nominal_position:
+  - 0.005527
+  - 0.005454
+  - -0.014245
+  nominal_quaternion:
+  - 0.800077
+  - -0.189297
+  - 0.460498
+  - 0.334641
+  nominal_shift_m: 0.000105
+  nominal_shift_deg: 0.414958
+  gap_closed_m: 0.037853
+  mean_shift_m: 0.003876
+  mean_shift_deg: 3.880846
+  mean_slip_m: 0.001085
+  mean_slip_deg: 1.857484
+  max_disturbance_slip_m: 0.001155
+  max_disturbance_slip_deg: 0.818522

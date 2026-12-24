@@ -1,0 +1,65 @@
+# cup_pour.yaml with the two fingers in each other's place: target_quaternion and achieved_grasp's
+# nominal_quaternion are turned half a turn about the approach axis (the TCP's x), by hand. The same
+# grasp, but a shorter turn of the wrist from the ready pose. Everything else is copied: the
+# candidate, its grid values and its success rates are those of the original finger order.
+#
+# Written by scripts/discover_grasps.py. The target is the intended TCP pose in the frame of the
+# object at size 1 (its symmetric copy closest to nominal): reference this file from a grasp
+# task's grasp_compatibility.target_file.
+object: cup
+scene: wxai_tabletop_cup_pour_base8mm
+candidate_id: 16685
+target_position:
+- 0.011863
+- -0.013331
+- 0.017814
+target_quaternion:
+- 0.892399
+- 0.099046
+- 0.239118
+- -0.369644
+initial_gripper_opening_m: 0.08
+grid:
+  azimuth_deg: 135.0
+  elevation_deg: 30.0
+  roll_deg: 0.0
+  depth: 2.0
+  closing: 2.0
+  across: 1.0
+  opening_m: 0.08
+metrics:
+  nominal_success: true
+  combined_success_rate: 0.95
+  combined_trials: 20
+  final_success_rate: 1.0
+  final_trials: 100
+  disturbance_success_rate: 1.0
+  disturbance_trials: 10
+  disturbance:
+    passed: 10
+    failed: 0
+    not_possible: 0
+failures:
+  combined:
+    'transport: path': 1
+  final: {}
+  disturbance: {}
+achieved_grasp:
+  nominal_position:
+  - 0.012241
+  - -0.014091
+  - 0.017626
+  nominal_quaternion:
+  - 0.8899
+  - 0.102731
+  - 0.246184
+  - -0.370025
+  nominal_shift_m: 0.000858
+  nominal_shift_deg: 0.946252
+  gap_closed_m: 0.065464
+  mean_shift_m: 0.004506
+  mean_shift_deg: 2.981724
+  mean_slip_m: 0.001306
+  mean_slip_deg: 1.596339
+  max_disturbance_slip_m: 0.001299
+  max_disturbance_slip_deg: 1.423788
