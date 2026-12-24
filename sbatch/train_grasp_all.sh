@@ -19,8 +19,9 @@
 #
 # Every run uses the same seed and hyperparameters (overridable for all of them at once: NUM_ENVS=2048 STEPS=16
 # sbatch ...; TAG=round2 suffixes the run names). Each task has its own folder,
-# sim/mujoco/logs/rsl_rl/FIVE_TASK_GRASP/<name>/<run>/; the offline W&B runs go to sim/mujoco/wandb/ (upload them with
-# `wandb sync` from a login node).
+# sim/mujoco/logs/rsl_rl/FIVE_TASK_GRASP/<name>/<run>/; FOLDER=NAME sbatch ... puts them all under
+# logs/rsl_rl/NAME/ instead. The offline W&B runs go to sim/mujoco/wandb/ (upload them with `wandb sync` from a login
+# node).
 #
 # The jobs run whatever branch is checked out when each starts, not when it is submitted.
 
@@ -64,7 +65,8 @@ STEPS=${STEPS:-32}             # policy steps per environment per iteration
 ITERATIONS=${ITERATIONS:-1000}
 SEED=${SEED:-42}               # mjlab's default; the same for every task
 GAMMA=${GAMMA:-0.99}           # reward discount per policy step
-EXPERIMENT=FIVE_TASK_GRASP/${NAME}  # folder under logs/rsl_rl
+FOLDER=${FOLDER:-FIVE_TASK_GRASP}  # under logs/rsl_rl, with a folder per task in it
+EXPERIMENT=$FOLDER/$NAME
 TAG=${TAG:-}                   # optional run-name suffix, e.g. TAG=round2: <date>_<name>_round2
 RUN_NAME=${NAME}${TAG:+_$TAG}
 SAVE_EVERY=100                 # iterations between checkpoints, and between videos
